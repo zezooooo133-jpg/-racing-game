@@ -163,6 +163,11 @@ class GarageCarView @JvmOverloads constructor(
     /** 0..1 turntable angle; ui/ animates it. */
     var rotation01: Float = 0f
         set(v) { field = v; invalidate() }
+    /** GLB asset path (see AssetCatalog); null = stylized fallback car. */
+    var assetPath: String? = AssetCatalog.RACE_CARS[0]
+        set(v) { field = v; mesh = null; invalidate() }
+    private var mesh: GlbMesh? = null
+    private var meshTried = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
 
@@ -192,6 +197,17 @@ class GarageCarView @JvmOverloads constructor(
             path.lineTo(cx + bw / 2, top + bh * 0.85f); path.lineTo(cx - bw / 2, top + bh * 0.85f)
             path.close(); canvas.drawPath(path, paint)
         }
+        // Real GLB mesh when available (LOD per quality tier), else stylized.
+        if (!meshTried) {
+            meshTried = true
+            mesh = assetPath?.let { p ->
+                GlbLoader.loadFromAssets(context.assets, p)
+                    ?.lod(AssetCatalog.garageTriangleBudget(graphicsSettings.quality.name))
+            }
+        }
+        val drewMesh = drawGlbMesh(canvas, mesh, cx, floor, s * 0.82f,
+            rotation01 * PI.toFloat() * 2f + 0.6f, paint, path)
+        if (drewMesh) return
         if (graphicsSettings.reflectionMode == ReflectionMode.CUBEMAP) body(70, true)
         body(255, false)
         // Glass, wheels, highlight
@@ -210,4 +226,43 @@ internal fun shade(color: Int, f: Float): Int {
     val r = (Color.red(color) * f).toInt(); val g = (Color.green(color) * f).toInt()
     val b = (Color.blue(color) * f).toInt()
     return Color.rgb(r, g, b)
+}
+
+/**
+ * Draws a GLB mesh with painter-sorted flat shading. yaw rotates around Y;
+ * pitch tilts camera. Returns false when mesh is null (caller falls back).
+ */
+internal fun drawGlbMesh(c: Canvas, mesh: GlbMesh?, cx: Float, floorY: Float,
+                         targetWidth: Float, yaw: Float, paint: Paint, path: Path): Boolean {
+    if (mesh == null || mesh.triangles.isEmpty()) return false
+    val scale = targetWidth / mesh.length
+    val cosY = cos(yaw); val sinY = sin(yaw)
+    data class Proj(val pts: FloatArray, val depth: Float, val color: Int, val emissive: Boolean)
+    val projected = ArrayList<Proj>(mesh.triangles.size)
+    for (t in mesh.triangles) {
+        val pts = FloatArray(6); var depth = 0f; var ok = true
+        val verts = floatArrayOf(t.ax, t.ay, t.az, t.bx, t.by, t.bz, t.cx, t.cy, t.cz)
+        for (v in 0 until 3) {
+            val x = (verts[v * 3] - mesh.centerX) * scale
+            val y = (verts[v * 3 + 1] - mesh.minY) * scale
+            val z = (verts[v * 3 + 2] - mesh.centerZ) * scale
+            val rx = x * cosY - z * sinY
+            val rz = x * sinY + z * cosY
+            val persp = 1f + rz / (targetWidth * 2.2f)
+            if (persp <= 0.2f) { ok = false; break }
+            pts[v * 2] = cx + rx * persp
+            pts[v * 2 + 1] = floorY - y * persp + rz * 0.18f
+            depth += rz
+        }
+        if (ok) projected.add(Proj(pts, depth / 3f, t.color, t.emissive))
+    }
+    projected.sortBy { it.depth } // far (negative rz after rotation) first
+    for (p in projected) {
+        // Flat shade from screen-space normal-ish: use depth + emissive boost.
+        paint.color = if (p.emissive) p.color else shade(p.color, 0.82f)
+        path.reset()
+        path.moveTo(p.pts[0], p.pts[1]); path.lineTo(p.pts[2], p.pts[3]); path.lineTo(p.pts[4], p.pts[5])
+        path.close(); c.drawPath(path, paint)
+    }
+    return true
 }
