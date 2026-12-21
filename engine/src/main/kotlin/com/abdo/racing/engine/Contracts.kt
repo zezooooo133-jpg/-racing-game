@@ -4,9 +4,11 @@ package com.abdo.racing.engine
  * Shared contracts between engine/ (Boda) and ui/ (the other assistant).
  * SHARED FILE: agree before changing anything here (see README rules).
  *
- * ui/ only ever touches these types plus [RaceEngine]. Rendering, menus,
- * garage, settings and saving are ui/'s job; physics, track, collision,
- * camera, AI and timing are the engine's.
+ * ui/ only ever touches these types plus [RaceEngine]. Ownership:
+ * render/ (Boda) = physics, track, collision, camera, AI, timing
+ * AND all 3D rendering, including the race scene and the garage car view.
+ * ui/ (Compose) = menus, garage frame/screens, settings, results, saving
+ * and motion around the renderer's view — it does not draw the 3D scene.
  */
 
 /** One frame of player input. All values are analog so touch, tilt and
@@ -99,7 +101,9 @@ enum class RacePhase { COUNTDOWN, RACING, FINISHED }
 /** Rendering quality tiers. ui/ settings exposes these and the renderer
  *  applies them; the engine only defines the contract (see docs/GRAPHICS.md).
  *  AUTO = renderer measures frame stability and picks a tier per device. */
-enum class RenderQuality { AUTO, LOW, MEDIUM, HIGH, ULTRA }
+enum class RenderQuality { AUTO, LOW, MEDIUM, HIGH }
+// No ULTRA tier: the target device (Mali-G57 MC2, 2 cores) cannot reach it,
+// so the contract does not advertise a level it cannot deliver.
 
 /** Reflection technique. Real-time SSR is not viable on the target device
  *  (Infinix HOT 60 Pro+, Mali-G57 MC2 2-core); pre-baked cubemaps only. */
@@ -117,10 +121,13 @@ data class GraphicsSettings(
     /** Hard cap on real shadow-casting lights: 1-2 on target device. */
     val maxShadowCasters: Int = 1,
     val particles: Boolean = true,
-    val reflectionMode: ReflectionMode = ReflectionMode.CUBEMAP,
+    /** OFF by default: reflections stay off until the device proves it can
+     *  hold frame rate with them (AUTO may enable cubemap after measuring). */
+    val reflectionMode: ReflectionMode = ReflectionMode.OFF,
     /** Simple single-layer PBR only; no multi-layer materials on target GPU. */
     val simplePbr: Boolean = true,
-    val postEffects: Boolean = true,
+    /** OFF by default for the same reason; HIGH preset opts in explicitly. */
+    val postEffects: Boolean = false,
     /** Target frame rate; renderer may drop effects to hold it.
      *  MEDIUM targets 60fps; HIGH targets 30fps with extra effects. */
     val targetFps: Int = 60,
@@ -132,29 +139,55 @@ data class GraphicsSettings(
         fun preset(quality: RenderQuality): GraphicsSettings = when (quality) {
             RenderQuality.AUTO, RenderQuality.MEDIUM -> GraphicsSettings(
                 quality = quality, renderScale = 0.59f, internalRenderHeight = 720,
-                maxShadowCasters = 1, targetFps = 60,
+                maxShadowCasters = 1, reflectionMode = ReflectionMode.OFF,
+                postEffects = false, targetFps = 60,
             )
             RenderQuality.LOW -> GraphicsSettings(
                 quality = quality, renderScale = 0.44f, internalRenderHeight = 540,
                 shadows = false, maxShadowCasters = 0, particles = false,
                 reflectionMode = ReflectionMode.OFF, postEffects = false, targetFps = 60,
             )
+            // HIGH is the only preset that opts into cubemap reflections and
+            // post effects, at 720p internal and a 30fps target.
             RenderQuality.HIGH -> GraphicsSettings(
                 quality = quality, renderScale = 0.59f, internalRenderHeight = 720,
-                maxShadowCasters = 2, targetFps = 30,
-            )
-            RenderQuality.ULTRA -> GraphicsSettings(
-                quality = quality, renderScale = 0.74f, internalRenderHeight = 900,
-                maxShadowCasters = 2, targetFps = 30,
+                maxShadowCasters = 2, reflectionMode = ReflectionMode.CUBEMAP,
+                postEffects = true, targetFps = 30,
             )
         }
     }
 }
 
+/** Explicit game mode. Rules differ per mode (not just opponent count),
+ *  so the mode is stated, never inferred. Only QUICK_RACE rules are fully
+ *  implemented today; the simulation handles the rest gracefully (see
+ *  RaceSimulation) until their rules land. */
+enum class RaceMode {
+    QUICK_RACE, CAREER, TIME_TRIAL, ELIMINATION, DRIFT, DAILY_CHALLENGE
+}
+
+/** Weather at race start. Grip multiplier is applied by the physics. */
+enum class Weather(val gripMultiplier: Float) {
+    CLEAR(1f),
+    /** Wet road: less lateral grip and longer braking. */
+    RAIN(0.72f),
+}
+
+/** Road surface. Grip multiplier is applied by the physics. */
+enum class SurfaceType(val gripMultiplier: Float, val dragMultiplier: Float) {
+    ASPHALT(1f, 1f),
+    /** Loose surface: slidey, draggy, lower top speed. */
+    DIRT(0.68f, 2.2f),
+    GRAVEL(0.8f, 1.5f),
+}
+
 data class RaceConfig(
+    val mode: RaceMode = RaceMode.QUICK_RACE,
     val track: TrackSpec = TrackCatalog.CITY_LOOP,
     val playerCar: CarSpec = CarCatalog.STARTER,
-    /** AI opponents (0 = time trial). */
+    val weather: Weather = Weather.CLEAR,
+    val surface: SurfaceType = SurfaceType.ASPHALT,
+    /** AI opponents. Ignored (forced 0) in TIME_TRIAL mode. */
     val opponentCount: Int = 5,
     val laps: Int = 3,
     /** 0..1 AI skill; ui/ difficulty select maps onto this. */
@@ -190,11 +223,11 @@ data class CarSnapshot(
 data class CameraSnapshot(
     val position: Vec2,
     val heading: Float,
-    /** Suggested zoom: ui/ multiplies its base scale by this (speed widens view). */
+    /** Suggested zoom: renderer multiplies its base scale by this (speed widens view). */
     val zoom: Float,
 )
 
-/** Everything ui/ needs to draw one frame. Produced after each engine step. */
+/** Everything the renderer/HUD needs for one frame. Produced after each engine step. */
 data class RaceSnapshot(
     val phase: RacePhase,
     /** Seconds left in countdown (0 when racing). */
@@ -207,6 +240,9 @@ data class RaceSnapshot(
     val trackCenterline: List<Vec2>,
     val roadHalfWidth: Float,
     val totalLaps: Int,
+    val mode: RaceMode = RaceMode.QUICK_RACE,
+    val weather: Weather = Weather.CLEAR,
+    val surface: SurfaceType = SurfaceType.ASPHALT,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }

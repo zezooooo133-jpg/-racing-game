@@ -30,7 +30,16 @@ object CarPhysics {
     private const val NITRO_REFILL_DRIFT = 0.06f
     private const val NITRO_REFILL_DRIVE = 0.012f
 
-    fun step(car: CarBody, input: PlayerInput, dt: Float) {
+    /**
+     * @param gripMultiplier weather x surface grip (1 = dry asphalt).
+     *   Scales lateral grip, braking and acceleration traction.
+     * @param dragMultiplier surface rolling drag (dirt/gravel > 1).
+     */
+    fun step(
+        car: CarBody, input: PlayerInput, dt: Float,
+        gripMultiplier: Float = 1f, dragMultiplier: Float = 1f,
+    ) {
+        val gripMul = clamp(gripMultiplier, 0.3f, 1.2f)
         val spec = car.spec
         val fwd = car.forward
         val right = fwd.perp() // left actually; naming: lateral axis
@@ -41,18 +50,19 @@ object CarPhysics {
         car.nitroActive = input.nitro && car.nitroTank > 0.01f && vF > 1f
         if (car.nitroActive) car.nitroTank = (car.nitroTank - NITRO_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
         val boost = if (car.nitroActive) spec.nitroBoost else 1f
-        val topSpeed = spec.maxSpeed * boost * if (car.offTrack) 0.45f else 1f
+        val topSpeed = spec.maxSpeed * boost * (if (car.offTrack) 0.45f else 1f) /
+            (1f + (dragMultiplier - 1f).coerceAtLeast(0f) * 0.18f)
 
         // Engine / brake / reverse.
         val throttle = clamp(input.throttle, 0f, 1f)
         val brake = clamp(input.brake, 0f, 1f)
         if (throttle > 0f && vF < topSpeed) {
             val fade = 1f - clamp(vF / topSpeed, 0f, 1f) * 0.75f
-            vF += spec.acceleration * boost * fade * throttle * dt
+            vF += spec.acceleration * boost * fade * throttle * (0.55f + 0.45f * gripMul) * dt
         }
         if (brake > 0f) {
             if (vF > 0.5f) {
-                vF -= spec.brakePower * brake * dt
+                vF -= spec.brakePower * brake * (0.5f + 0.5f * gripMul) * dt // wet/loose = longer braking
             } else {
                 // Reverse.
                 vF = (vF - spec.acceleration * 0.55f * brake * dt)
@@ -61,7 +71,7 @@ object CarPhysics {
         }
 
         // Rolling + aero drag, much heavier off track.
-        val drag = if (car.offTrack) 0.9f else 0.12f
+        val drag = (if (car.offTrack) 0.9f else 0.12f) * dragMultiplier.coerceAtLeast(0.5f)
         vF -= vF * drag * dt
         if (throttle == 0f && brake == 0f) {
             // Engine braking toward standstill without sign flip.
@@ -93,7 +103,7 @@ object CarPhysics {
         )
 
         // Grip: kill lateral velocity. Handbrake / low grip keeps the slide.
-        val grip = if (handbrake) spec.grip * 0.35f else spec.grip
+        val grip = (if (handbrake) spec.grip * 0.35f else spec.grip) * gripMul
         val lateralKeep = clamp(1f - grip * 9f * dt, 0f, 1f)
         vL *= lateralKeep
         car.drifting = abs(vL) > 3.5f && speedAbs > 8f

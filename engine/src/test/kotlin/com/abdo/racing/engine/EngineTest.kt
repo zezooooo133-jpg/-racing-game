@@ -72,4 +72,77 @@ class EngineTest {
         }
         assertEquals(run(), run())
     }
+
+    @Test
+    fun `graphics defaults are safe for target device`() {
+        val d = GraphicsSettings()
+        assertEquals(RenderQuality.AUTO, d.quality)
+        assertTrue(d.renderScale in 0.55f..0.65f, "never native, was ${d.renderScale}")
+        assertEquals(ReflectionMode.OFF, d.reflectionMode)
+        assertEquals(false, d.postEffects)
+        // Only HIGH opts into reflections/post; every preset caps scale.
+        for (q in RenderQuality.entries) {
+            val preset = GraphicsSettings.preset(q)
+            assertTrue(preset.renderScale <= 0.6f, "$q scale ${preset.renderScale}")
+            if (q != RenderQuality.HIGH) {
+                assertEquals(ReflectionMode.OFF, preset.reflectionMode, "$q")
+                assertEquals(false, preset.postEffects, "$q")
+            }
+        }
+    }
+
+    @Test
+    fun `time trial and drift are solo regardless of opponentCount`() {
+        for (mode in listOf(RaceMode.TIME_TRIAL, RaceMode.DRIFT)) {
+            val engine = RaceEngine.create(
+                RaceConfig(mode = mode, opponentCount = 7, countdownSeconds = 0f)
+            )
+            val snap = engine.snapshot()
+            assertEquals(1, snap.cars.size, "$mode")
+            assertEquals(mode, snap.mode)
+        }
+        val quick = RaceEngine.create(RaceConfig(opponentCount = 3, countdownSeconds = 0f))
+        assertEquals(4, quick.snapshot().cars.size)
+        assertEquals(RaceMode.QUICK_RACE, quick.snapshot().mode)
+    }
+
+    @Test
+    fun `rain and dirt reduce grip and lengthen braking`() {
+        fun lateralAfter(grip: Float): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = Vec2(20f, 8f) // forward + lateral slide
+            repeat(30) {
+                CarPhysics.step(car, PlayerInput(throttle = 0.5f), 1f / 120f,
+                    gripMultiplier = grip)
+            }
+            return kotlin.math.abs(car.lateralSpeed)
+        }
+        assertTrue(lateralAfter(Weather.RAIN.gripMultiplier) > lateralAfter(1f),
+            "wet road should keep more slide")
+        assertTrue(
+            lateralAfter(Weather.RAIN.gripMultiplier * SurfaceType.DIRT.gripMultiplier) >
+                lateralAfter(Weather.RAIN.gripMultiplier),
+            "rain on dirt should slide most",
+        )
+
+        fun speedAfterBraking(grip: Float): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = Vec2(40f, 0f)
+            repeat(60) {
+                CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f,
+                    gripMultiplier = grip)
+            }
+            return car.forwardSpeed
+        }
+        assertTrue(speedAfterBraking(Weather.RAIN.gripMultiplier) > speedAfterBraking(1f),
+            "wet braking should be longer")
+
+        // Snapshot carries weather/surface for renderer and HUD.
+        val engine = RaceEngine.create(
+            RaceConfig(weather = Weather.RAIN, surface = SurfaceType.DIRT,
+                countdownSeconds = 0f)
+        )
+        assertEquals(Weather.RAIN, engine.snapshot().weather)
+        assertEquals(SurfaceType.DIRT, engine.snapshot().surface)
+    }
 }

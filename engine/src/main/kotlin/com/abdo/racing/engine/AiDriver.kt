@@ -25,6 +25,7 @@ class AiDriver(
         playerProgressTotal: Float,
         myProgressTotal: Float,
         dt: Float,
+        gripMultiplier: Float = 1f,
     ): PlayerInput {
         val speed = abs(car.forwardSpeed)
         // Look ahead further the faster we go.
@@ -57,7 +58,7 @@ class AiDriver(
         val (_, tangentFar) = track.pointAt(nearest.progress + sampleDist)
         val curvature = abs(wrapAngle(tangentFar.angle() - nearest.tangent.angle()))
         val radius = if (curvature < 0.02f) Float.MAX_VALUE else sampleDist / curvature
-        val cornerSpeed = kotlin.math.sqrt(20f * radius)
+        val cornerSpeed = kotlin.math.sqrt(20f * clamp(gripMultiplier, 0.3f, 1.2f) * radius) // rain/dirt: brake earlier
         val cornerFactor = clamp(cornerSpeed / car.spec.maxSpeed, 0.35f, 1f)
 
         // Rubber-banding: behind the player -> slightly faster, ahead -> ease off.

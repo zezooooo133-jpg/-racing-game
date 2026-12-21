@@ -52,9 +52,22 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
     override fun restart() = reset()
 
+    /** Combined weather x surface grip fed to physics and AI. */
+    private val gripMultiplier =
+        config.weather.gripMultiplier * config.surface.gripMultiplier
+
     private fun reset() {
         val random = Random(config.seed)
-        val total = 1 + config.opponentCount.coerceAtLeast(0)
+        // Mode rules (graceful until each mode's full rules land):
+        // TIME_TRIAL is solo by definition; DRIFT runs solo scoring laps;
+        // QUICK_RACE / CAREER / ELIMINATION / DAILY_CHALLENGE race the field
+        // (elimination timers and career/daily scoring live in ui/ for now,
+        // DAILY_CHALLENGE determinism comes from config.seed).
+        val opponents = when (config.mode) {
+            RaceMode.TIME_TRIAL, RaceMode.DRIFT -> 0
+            else -> config.opponentCount.coerceAtLeast(0)
+        }
+        val total = 1 + opponents
         // Player starts mid-grid so there is someone to chase and someone behind.
         val playerSlot = (total / 2).coerceAtLeast(0)
         racers = (0 until total).map { slot ->
@@ -126,10 +139,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 racer.isPlayer -> playerInput
                 else -> racer.ai!!.drive(
                     racer.body, racer.nearest!!, track, bodies,
-                    playerTotal, racer.totalProgress, dt,
+                    playerTotal, racer.totalProgress, dt, gripMultiplier,
                 )
             }
-            CarPhysics.step(racer.body, input, dt)
+            CarPhysics.step(
+                racer.body, input, dt,
+                gripMultiplier = gripMultiplier,
+                dragMultiplier = config.surface.dragMultiplier,
+            )
         }
 
         // Track interaction + progress.
@@ -242,6 +259,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             trackCenterline = track.centerline,
             roadHalfWidth = track.halfWidth,
             totalLaps = config.laps,
+            mode = config.mode,
+            weather = config.weather,
+            surface = config.surface,
         )
     }
 
