@@ -101,17 +101,55 @@ enum class RacePhase { COUNTDOWN, RACING, FINISHED }
  *  AUTO = renderer measures frame stability and picks a tier per device. */
 enum class RenderQuality { AUTO, LOW, MEDIUM, HIGH, ULTRA }
 
+/** Reflection technique. Real-time SSR is not viable on the target device
+ *  (Infinix HOT 60 Pro+, Mali-G57 MC2 2-core); pre-baked cubemaps only. */
+enum class ReflectionMode { OFF, CUBEMAP }
+
 data class GraphicsSettings(
     val quality: RenderQuality = RenderQuality.AUTO,
-    /** Internal render scale 0.6..1.0 (resolution vs battery/heat). */
-    val renderScale: Float = 1f,
+    /** Internal render scale vs native panel. Target device panel is
+     *  1224x2720 @144Hz; never render native — 720p internal + upscale
+     *  (scale ~0.59 of the 1224 short side) is the MEDIUM baseline. */
+    val renderScale: Float = 0.59f,
+    /** Internal render height in px (short side, landscape); upscale to panel. */
+    val internalRenderHeight: Int = 720,
     val shadows: Boolean = true,
+    /** Hard cap on real shadow-casting lights: 1-2 on target device. */
+    val maxShadowCasters: Int = 1,
     val particles: Boolean = true,
-    val reflections: Boolean = true,
+    val reflectionMode: ReflectionMode = ReflectionMode.CUBEMAP,
+    /** Simple single-layer PBR only; no multi-layer materials on target GPU. */
+    val simplePbr: Boolean = true,
     val postEffects: Boolean = true,
-    /** Target frame rate; renderer may drop effects to hold it. */
+    /** Target frame rate; renderer may drop effects to hold it.
+     *  MEDIUM targets 60fps; HIGH targets 30fps with extra effects. */
     val targetFps: Int = 60,
-)
+) {
+    companion object {
+        /** Presets tuned for Infinix HOT 60 Pro+ (Helio G200, Mali-G57 MC2
+         *  2-core, 8GB LPDDR4X, 1224x2720 144Hz). Scene is built on MEDIUM;
+         *  HIGH is extra effects at 30fps, not the baseline. */
+        fun preset(quality: RenderQuality): GraphicsSettings = when (quality) {
+            RenderQuality.AUTO, RenderQuality.MEDIUM -> GraphicsSettings(
+                quality = quality, renderScale = 0.59f, internalRenderHeight = 720,
+                maxShadowCasters = 1, targetFps = 60,
+            )
+            RenderQuality.LOW -> GraphicsSettings(
+                quality = quality, renderScale = 0.44f, internalRenderHeight = 540,
+                shadows = false, maxShadowCasters = 0, particles = false,
+                reflectionMode = ReflectionMode.OFF, postEffects = false, targetFps = 60,
+            )
+            RenderQuality.HIGH -> GraphicsSettings(
+                quality = quality, renderScale = 0.59f, internalRenderHeight = 720,
+                maxShadowCasters = 2, targetFps = 30,
+            )
+            RenderQuality.ULTRA -> GraphicsSettings(
+                quality = quality, renderScale = 0.74f, internalRenderHeight = 900,
+                maxShadowCasters = 2, targetFps = 30,
+            )
+        }
+    }
+}
 
 data class RaceConfig(
     val track: TrackSpec = TrackCatalog.CITY_LOOP,
