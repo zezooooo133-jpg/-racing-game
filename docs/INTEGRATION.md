@@ -67,3 +67,17 @@ for (event in engine.drainEvents()) { /* صوت/اهتزاز/بانر */ }
 4. حفظ التقدم والعملات وأفضل الأزمنة محليًا.
 5. إضافة `include(":app")` في `settings.gradle.kts` (ملف مشترك — يتوثق في الـcommit).
 6. استضافة سطح عرض الريندرر (السباق والجراج) جوه شاشات Compose — الريندر نفسه بتاع بودا.
+
+## نقاط دخول الرندر (render/)
+
+ui/ يستضيفها في Compose بـ `AndroidView` ويرسم الإطار والـHUD حواليها:
+
+```kotlin
+AndroidView(factory = { RaceRenderView(it) })   // ثم setSnapshot(snap) كل فريم
+AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotation01
+```
+
+الاتنين بياخدوا `GraphicsSettings` (خاصية `graphicsSettings`) وبيحترموا
+`renderScale` والظلال والجسيمات والانعكاسات والـpost effects.
+التفاصيل في `render/README.md`. و`settings.gradle.kts` مشترك:
+إضافة `include(":app")` من ui/ ما تتعارضش مع `include(":engine", ":render")`.
