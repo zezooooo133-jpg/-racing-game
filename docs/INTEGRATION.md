@@ -46,8 +46,14 @@ for (event in engine.drainEvents()) { /* صوت/اهتزاز/بانر */ }
 - `snap.mode` / `snap.weather` / `snap.surface`: الوضع والطقس والأرضية الحاليين
   (للمطر/الغبار في الريندر ولعرضهم في الـHUD).
 - أوضاع اللعب: `RaceMode` = QUICK_RACE / CAREER / TIME_TRIAL / ELIMINATION /
-  DRIFT / DAILY_CHALLENGE. قواعد السباق السريع بس هي المكتملة دلوقتي؛
-  TIME_TRIAL وDRIFT بيشتغلوا سولو، والباقي بيسبق عادي لحد ما قواعده تكمل.
+  DRIFT / DAILY_CHALLENGE، وقواعدها كلها شغالة في المحرك:
+  TIME_TRIAL سولو ضد الساعة، DRIFT سولو بنقاط انزلاق (`player.driftScore`
+  و`player.driftCombo` ١..٥، الخروج عن الطريق بيكسر الكومبو)، ELIMINATION
+  بيطرد آخر مركز كل `eliminationIntervalSeconds` (افتراضي ٢٠ث) لحد ما يفضل
+  واحد — `snap.nextEliminationInMs` للعدّاد، `snap.aliveCount`،
+  `car.eliminated`، وحدث `RaceEvent.CarEliminated`. CAREER نقاطه من
+  `CareerPoints.forPosition`، وDAILY_CHALLENGE إعداده الجاهز من
+  `DailyChallenge.configFor(year, month, day)` (بذرة ثابتة لليوم).
 - الطقس والأرضية بيأثروا في الفيزياء فعلًا: المطر والتراب بيقللوا التماسك
   وبيطوّلوا الفرملة، والـAI بيفرمل بدري على قد التماسك.
 - HUD: `player.positionInRace`، `player.lap`/`snap.totalLaps`، `snap.raceTimeMs`، `player.bestLapMs`، `player.nitroTank`، والسرعة `player.forwardSpeed * 3.6` كم/س.

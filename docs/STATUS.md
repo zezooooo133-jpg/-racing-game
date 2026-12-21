@@ -15,6 +15,14 @@
 - تشغيل RaceSimulation وتمرير PlayerInput، وقراءة RaceSnapshot للـHUD.
 - ملفات GLB الثنائية تصل عبر Release/assets بأسماء AssetCatalog.
 
+## آخر تقدم (2026-12-21 مساءً)
+- قواعد أوضاع اللعب اكتملت في المحرك: ELIMINATION (طرد آخر مركز كل ٢٠ث
+  افتراضيًا + عدّاد HUD + حدث CarEliminated)، DRIFT (نقاط وكومبو ١..٥)،
+  TIME_TRIAL سولو، CAREER نقاط بطولة، DAILY_CHALLENGE بذرة يوم ثابتة.
+  إضافات العقد كلها بقيم افتراضية فلا تكسر ui/ (انظر docs/INTEGRATION.md).
+- لا فروع ui/app جديدة على الريبو حتى الآن، وmain ما زال Initial commit.
+
 ## تحقق
 - engine + render يترجمان نظيفًا بـ kotlinc ضد android-35 (2026-12-21).
+- اختبارات المحرك: ١٢/١٢ ناجحة (منها إقصاء حتمي ودريفت وبذرة يومية).
 - لا تشغيل على جهاز/محاكي بعد؛ الشكل والفريمات على Infinix حكم عبدو.

@@ -35,6 +35,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var finishMs = 0L
         var finishPosition = 0
         var wrongWayWarned = false
+        var eliminated = false
+        var eliminationPosition = 0
+        var driftScore = 0.0
+        var driftCombo = 1f
+        var driftGraceLeft = 0f // seconds of combo grace after a slide ends
     }
 
     private val track = Track(config.track)
@@ -47,6 +52,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private var raceTimeMs = 0L
     private var accumulator = 0f
     private var finishCounter = 0
+    private var nextEliminationAtMs = Long.MAX_VALUE
 
     init { reset() }
 
@@ -58,11 +64,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
     private fun reset() {
         val random = Random(config.seed)
-        // Mode rules (graceful until each mode's full rules land):
-        // TIME_TRIAL is solo by definition; DRIFT runs solo scoring laps;
-        // QUICK_RACE / CAREER / ELIMINATION / DAILY_CHALLENGE race the field
-        // (elimination timers and career/daily scoring live in ui/ for now,
-        // DAILY_CHALLENGE determinism comes from config.seed).
+        // Mode rules: TIME_TRIAL is solo by definition; DRIFT runs solo
+        // scoring laps; QUICK_RACE / CAREER / ELIMINATION / DAILY_CHALLENGE
+        // race the field. ELIMINATION knocks out last place on a timer
+        // (see updateElimination); career points / daily seed are pure
+        // helpers in ModeRules.kt shared with ui/.
         val opponents = when (config.mode) {
             RaceMode.TIME_TRIAL, RaceMode.DRIFT -> 0
             else -> config.opponentCount.coerceAtLeast(0)
@@ -96,6 +102,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         raceTimeMs = 0L
         accumulator = 0f
         finishCounter = 0
+        nextEliminationAtMs =
+            (config.eliminationIntervalSeconds.coerceAtLeast(1f) * 1000f).toLong()
         events.clear()
         camera.reset(player().body)
     }
@@ -135,7 +143,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
         for (racer in racers) {
             val input = when {
-                racer.finished -> PlayerInput(throttle = 0.35f) // cool-down lap cruise
+                racer.finished || racer.eliminated ->
+                    PlayerInput(throttle = 0.35f) // cool-down cruise, out of the race
                 racer.isPlayer -> playerInput
                 else -> racer.ai!!.drive(
                     racer.body, racer.nearest!!, track, bodies,
@@ -160,12 +169,17 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             updateProgress(racer, nearest)
         }
 
+        updateDriftScoring(dt)
+        if (config.mode == RaceMode.ELIMINATION && phase == RacePhase.RACING) {
+            updateElimination()
+        }
+
         for (hit in Collision.resolveCars(bodies)) {
             events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false)
             events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false)
         }
 
-        if (phase == RacePhase.RACING && player().finished) {
+        if (phase == RacePhase.RACING && (player().finished || player().eliminated)) {
             phase = RacePhase.FINISHED
         }
     }
@@ -188,7 +202,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             }
         }
 
-        if (racer.finished) return
+        if (racer.finished || racer.eliminated) return
 
         // Sector validation prevents shortcut laps.
         val sector = track.sectorOf(nearest.progress)
@@ -220,10 +234,66 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
     }
 
+    /**
+     * Drift scoring (the DRIFT-mode score; tracked in every mode for HUD):
+     * points grow with slide angle x speed, the combo builds while sliding
+     * (cap x5) and survives a short grace window so chained corners keep
+     * it. Leaving the road breaks the combo and scores nothing.
+     */
+    private fun updateDriftScoring(dt: Float) {
+        for (racer in racers) {
+            val body = racer.body
+            if (body.drifting && !body.offTrack && !racer.finished && !racer.eliminated) {
+                racer.driftCombo = (racer.driftCombo + 0.5f * dt).coerceAtMost(5f)
+                racer.driftGraceLeft = 2f
+                racer.driftScore += abs(body.lateralSpeed) *
+                    body.forwardSpeed.coerceAtLeast(0f) * 0.5 * racer.driftCombo * dt
+            } else if (body.offTrack) {
+                racer.driftCombo = 1f
+                racer.driftGraceLeft = 0f
+            } else if (racer.driftGraceLeft > 0f) {
+                racer.driftGraceLeft -= dt
+                if (racer.driftGraceLeft <= 0f) racer.driftCombo = 1f
+            }
+        }
+    }
+
+    /**
+     * ELIMINATION: every interval the last-place live car is knocked out.
+     * The race ends when the player is knocked out or is the sole survivor
+     * (a win); surviving AI cars keep their live ranking behind finishers.
+     */
+    private fun updateElimination() {
+        val alive = racers.filter { !it.finished && !it.eliminated }
+        if (alive.size <= 1 || raceTimeMs < nextEliminationAtMs) return
+        nextEliminationAtMs +=
+            (config.eliminationIntervalSeconds.coerceAtLeast(1f) * 1000f).toLong()
+        val victim = alive.minByOrNull { it.totalProgress } ?: return
+        victim.eliminated = true
+        victim.eliminationPosition = alive.size // first out = last place
+        events += RaceEvent.CarEliminated(
+            victim.id, victim.eliminationPosition, alive.size - 1,
+        )
+        val survivors = alive.filter { it !== victim }
+        if (survivors.size == 1) {
+            val winner = survivors.single()
+            if (!winner.finished) {
+                winner.finished = true
+                winner.finishMs = raceTimeMs
+                winner.finishPosition = ++finishCounter
+                events += RaceEvent.CarFinished(winner.id, winner.finishPosition, raceTimeMs)
+            }
+        }
+    }
+
     private fun rankings(): Map<Int, Int> {
         val sorted = racers.sortedWith(
             compareByDescending<Racer> { it.finished }
                 .thenBy { if (it.finished) it.finishPosition else Int.MAX_VALUE }
+                .thenBy { it.eliminated } // live cars ahead of knocked-out ones
+                .thenBy {
+                    if (it.eliminated) it.eliminationPosition else Int.MAX_VALUE
+                }
                 .thenByDescending { it.totalProgress }
         )
         return sorted.mapIndexed { index, racer -> racer.id to index + 1 }.toMap()
@@ -253,6 +323,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     finished = racer.finished,
                     bestLapMs = racer.bestLapMs,
                     lastLapMs = racer.lastLapMs,
+                    eliminated = racer.eliminated,
+                    driftScore = racer.driftScore.toLong(),
+                    driftCombo = racer.driftCombo,
                 )
             },
             camera = camera.update(player().body, FIXED_DT),
@@ -262,6 +335,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             mode = config.mode,
             weather = config.weather,
             surface = config.surface,
+            nextEliminationInMs = if (config.mode == RaceMode.ELIMINATION &&
+                phase == RacePhase.RACING
+            ) (nextEliminationAtMs - raceTimeMs).coerceAtLeast(0L) else null,
+            aliveCount = racers.count { !it.finished && !it.eliminated },
         )
     }
 

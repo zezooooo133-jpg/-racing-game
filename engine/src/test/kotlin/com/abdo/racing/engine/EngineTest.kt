@@ -145,4 +145,84 @@ class EngineTest {
         assertEquals(Weather.RAIN, engine.snapshot().weather)
         assertEquals(SurfaceType.DIRT, engine.snapshot().surface)
     }
+
+    @Test
+    fun `elimination knocks out last place on the timer until one remains`() {
+        val engine = RaceEngine.create(
+            RaceConfig(
+                mode = RaceMode.ELIMINATION, opponentCount = 3, laps = 99,
+                countdownSeconds = 0f, eliminationIntervalSeconds = 2f, seed = 11L,
+            )
+        )
+        var eliminations = 0
+        var sawCountdown = false
+        // Up to 60 simulated seconds; player drives flat out.
+        repeat(60 * 60) {
+            engine.step(1f / 60f, PlayerInput(throttle = 1f))
+            val snap = engine.snapshot()
+            if (snap.nextEliminationInMs != null) sawCountdown = true
+            eliminations += engine.drainEvents().count { it is RaceEvent.CarEliminated }
+            if (snap.phase == RacePhase.FINISHED) return@repeat
+        }
+        val snap = engine.snapshot()
+        assertTrue(sawCountdown, "HUD needs the knockout countdown")
+        assertTrue(eliminations >= 1, "someone must be knocked out, was $eliminations")
+        assertEquals(eliminations, snap.cars.count { it.eliminated })
+        assertTrue(snap.aliveCount <= 3, "field shrinks, alive=${snap.aliveCount}")
+        // Knocked-out cars rank behind every live car.
+        val liveWorst = snap.cars.filter { !it.eliminated }.maxOfOrNull { it.positionInRace } ?: 0
+        assertTrue(snap.cars.filter { it.eliminated }.all { it.positionInRace > liveWorst })
+        // Deterministic: same seed/inputs knock out the same cars.
+        fun runIds(): List<Int> {
+            val e = RaceEngine.create(
+                RaceConfig(
+                    mode = RaceMode.ELIMINATION, opponentCount = 3, laps = 99,
+                    countdownSeconds = 0f, eliminationIntervalSeconds = 2f, seed = 11L,
+                )
+            )
+            val ids = mutableListOf<Int>()
+            repeat(60 * 30) {
+                e.step(1f / 60f, PlayerInput(throttle = 1f))
+                ids += e.drainEvents().filterIsInstance<RaceEvent.CarEliminated>().map { it.carId }
+            }
+            return ids
+        }
+        assertEquals(runIds(), runIds())
+    }
+
+    @Test
+    fun `drift mode scores slides and builds combo`() {
+        val engine = RaceEngine.create(
+            RaceConfig(
+                mode = RaceMode.DRIFT, playerCar = CarCatalog.DRIFT,
+                laps = 99, countdownSeconds = 0f,
+            )
+        )
+        // Alternate full-lock handbrake slides for 40 simulated seconds.
+        for (second in 0 until 40) {
+            val steer = if (second % 4 < 2) 1f else -1f
+            repeat(60) {
+                engine.step(1f / 60f, PlayerInput(steer = steer, throttle = 1f, handbrake = true))
+            }
+        }
+        val player = engine.snapshot().player
+        assertTrue(player.driftScore > 0L, "slides must score, was ${player.driftScore}")
+        assertTrue(player.driftCombo in 1f..5f, "combo capped, was ${player.driftCombo}")
+    }
+
+    @Test
+    fun `daily challenge seed is stable per day and career points descend`() {
+        assertEquals(
+            DailyChallenge.seedFor(2026, 12, 21),
+            DailyChallenge.seedFor(2026, 12, 21),
+        )
+        assertTrue(DailyChallenge.seedFor(2026, 12, 21) != DailyChallenge.seedFor(2026, 12, 22))
+        val config = DailyChallenge.configFor(2026, 12, 21)
+        assertEquals(RaceMode.DAILY_CHALLENGE, config.mode)
+        assertEquals(DailyChallenge.seedFor(2026, 12, 21), config.seed)
+        assertEquals(25, CareerPoints.forPosition(1))
+        assertTrue(CareerPoints.forPosition(1) > CareerPoints.forPosition(2))
+        assertTrue(CareerPoints.forPosition(10) > CareerPoints.forPosition(11))
+        assertEquals(0, CareerPoints.forPosition(0))
+    }
 }

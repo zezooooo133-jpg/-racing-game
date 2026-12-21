@@ -159,9 +159,11 @@ data class GraphicsSettings(
 }
 
 /** Explicit game mode. Rules differ per mode (not just opponent count),
- *  so the mode is stated, never inferred. Only QUICK_RACE rules are fully
- *  implemented today; the simulation handles the rest gracefully (see
- *  RaceSimulation) until their rules land. */
+ *  so the mode is stated, never inferred. Implemented rules: QUICK_RACE /
+ *  CAREER / DAILY_CHALLENGE = full field race (career points and the daily
+ *  seed live in ModeRules.kt); TIME_TRIAL = solo vs the clock; DRIFT =
+ *  solo with drift score/combo; ELIMINATION = last place is knocked out
+ *  every [RaceConfig.eliminationIntervalSeconds] until one car remains. */
 enum class RaceMode {
     QUICK_RACE, CAREER, TIME_TRIAL, ELIMINATION, DRIFT, DAILY_CHALLENGE
 }
@@ -194,6 +196,8 @@ data class RaceConfig(
     val aiSkill: Float = 0.7f,
     val countdownSeconds: Float = 3f,
     val seed: Long = 42L,
+    /** ELIMINATION only: seconds between knockouts of the last-place car. */
+    val eliminationIntervalSeconds: Float = 20f,
 )
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
@@ -218,6 +222,12 @@ data class CarSnapshot(
     val finished: Boolean,
     val bestLapMs: Long?,
     val lastLapMs: Long?,
+    /** ELIMINATION: knocked out; cruises slowly, no longer ranked live. */
+    val eliminated: Boolean = false,
+    /** Drift points banked so far (all modes; the score in DRIFT mode). */
+    val driftScore: Long = 0L,
+    /** Current drift combo multiplier, 1..5 (HUD flame/scale cue). */
+    val driftCombo: Float = 1f,
 )
 
 data class CameraSnapshot(
@@ -243,6 +253,10 @@ data class RaceSnapshot(
     val mode: RaceMode = RaceMode.QUICK_RACE,
     val weather: Weather = Weather.CLEAR,
     val surface: SurfaceType = SurfaceType.ASPHALT,
+    /** ELIMINATION: ms until the next knockout (null in other modes). */
+    val nextEliminationInMs: Long? = null,
+    /** Cars still racing (not finished/eliminated); 0 = unset in previews. */
+    val aliveCount: Int = 0,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -253,6 +267,8 @@ sealed interface RaceEvent {
     data object GreenLight : RaceEvent
     data class LapCompleted(val carId: Int, val lap: Int, val lapMs: Long, val isBest: Boolean) : RaceEvent
     data class CarFinished(val carId: Int, val positionInRace: Int, val totalMs: Long) : RaceEvent
+    /** ELIMINATION knockout; [remainingCount] cars are still alive after it. */
+    data class CarEliminated(val carId: Int, val positionInRace: Int, val remainingCount: Int) : RaceEvent
     data class Collision(val carId: Int, val impactSpeed: Float, val withWall: Boolean) : RaceEvent
     data object PlayerWrongWay : RaceEvent
 }
