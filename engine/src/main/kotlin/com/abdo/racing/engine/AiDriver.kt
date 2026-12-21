@@ -1,0 +1,80 @@
+package com.abdo.racing.engine
+
+import kotlin.math.abs
+import kotlin.random.Random
+
+/**
+ * AI opponent: follows a racing line (centerline with a personal lateral
+ * offset), brakes for curvature ahead, avoids cars directly in front, and
+ * rubber-bands gently toward the player so races stay close but fair.
+ */
+class AiDriver(
+    private val skill: Float,          // 0..1
+    private val laneOffset: Float,     // meters left/right of centerline
+    private val aggression: Float,     // 0..1 overtaking eagerness
+    random: Random,
+) {
+    private val reactionJitter = 0.9f + random.nextFloat() * 0.2f
+    private var steerSmooth = 0f
+
+    fun drive(
+        car: CarBody,
+        nearest: Track.Nearest,
+        track: Track,
+        others: List<CarBody>,
+        playerProgressTotal: Float,
+        myProgressTotal: Float,
+        dt: Float,
+    ): PlayerInput {
+        val speed = abs(car.forwardSpeed)
+        // Look ahead further the faster we go.
+        val lookAhead = 14f + speed * 1.1f
+        var targetOffset = laneOffset
+
+        // Avoid a slower car right ahead: swing to the emptier side.
+        for (other in others) {
+            if (other === car) continue
+            val toOther = other.position - car.position
+            val ahead = toOther.dot(car.forward)
+            val side = toOther.dot(car.forward.perp())
+            if (ahead in 2f..16f && abs(side) < 3.2f) {
+                targetOffset += (if (side > 0f) -1f else 1f) * (3.5f + aggression * 2f)
+            }
+        }
+        targetOffset = clamp(targetOffset, -track.halfWidth * 0.75f, track.halfWidth * 0.75f)
+
+        val (linePoint, lineTangent) = track.pointAt(nearest.progress + lookAhead)
+        val target = linePoint + lineTangent.perp() * targetOffset
+        val desiredHeading = (target - car.position).angle()
+        val headingError = wrapAngle(desiredHeading - car.heading)
+        val rawSteer = clamp(headingError * 1.9f, -1f, 1f)
+        // Smooth steering so AI doesn't twitch.
+        steerSmooth += (rawSteer - steerSmooth) * clamp(dt * 7f, 0f, 1f)
+
+        // Target speed from curvature ahead: heading change over a known
+        // distance gives turn radius; v = sqrt(lateralAccel * radius).
+        val sampleDist = lookAhead * 2.2f
+        val (_, tangentFar) = track.pointAt(nearest.progress + sampleDist)
+        val curvature = abs(wrapAngle(tangentFar.angle() - nearest.tangent.angle()))
+        val radius = if (curvature < 0.02f) Float.MAX_VALUE else sampleDist / curvature
+        val cornerSpeed = kotlin.math.sqrt(20f * radius)
+        val cornerFactor = clamp(cornerSpeed / car.spec.maxSpeed, 0.35f, 1f)
+
+        // Rubber-banding: behind the player -> slightly faster, ahead -> ease off.
+        val gap = playerProgressTotal - myProgressTotal // + = AI behind
+        val rubber = clamp(1f + gap * 0.00045f, 0.94f, 1.07f)
+
+        val skillFactor = (0.72f + skill * 0.3f) * reactionJitter
+        val targetSpeed = car.spec.maxSpeed * cornerFactor * skillFactor * rubber
+
+        val throttle: Float
+        val brake: Float
+        when {
+            speed < targetSpeed - 1f -> { throttle = 1f; brake = 0f }
+            speed > targetSpeed + 3f -> { throttle = 0f; brake = clamp((speed - targetSpeed) / 12f, 0.25f, 1f) }
+            else -> { throttle = 0.55f; brake = 0f }
+        }
+        val nitro = gap > 90f && curvature < 0.12f && car.nitroTank > 0.4f
+        return PlayerInput(steer = steerSmooth, throttle = throttle, brake = brake, nitro = nitro)
+    }
+}

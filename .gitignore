@@ -1,0 +1,24 @@
+# Gradle / Android
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing — never commit keys or passwords
+*.jks
+*.keystore
+keystore.properties
+signing/
+
+# OS / editor
+.DS_Store
+*.swp
+
+# Sync metadata (reveals local paths / other targets)
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

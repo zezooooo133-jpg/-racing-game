@@ -1,0 +1,111 @@
+package com.abdo.racing.engine
+
+import kotlin.math.abs
+import kotlin.math.sign
+
+/** Mutable physics state for one car. Engine-internal; ui/ sees [CarSnapshot]. */
+class CarBody(val spec: CarSpec) {
+    var position: Vec2 = Vec2.ZERO
+    var velocity: Vec2 = Vec2.ZERO
+    var heading: Float = 0f
+    var nitroTank: Float = 0.5f
+    var nitroActive: Boolean = false
+    var drifting: Boolean = false
+    var offTrack: Boolean = false
+
+    val forward: Vec2 get() = Vec2.fromAngle(heading)
+    val forwardSpeed: Float get() = velocity.dot(forward)
+    val lateralSpeed: Float get() = velocity.dot(forward.perp())
+}
+
+/**
+ * Arcade car physics, one fixed step at a time.
+ * Model: velocity split into forward/lateral; lateral velocity is killed by
+ * grip (less grip or handbrake = drift), steering authority fades with speed,
+ * engine force fades near top speed, off-track adds heavy drag.
+ */
+object CarPhysics {
+    const val MAX_REVERSE_SPEED = 12f
+    private const val NITRO_DRAIN_PER_SEC = 0.35f
+    private const val NITRO_REFILL_DRIFT = 0.06f
+    private const val NITRO_REFILL_DRIVE = 0.012f
+
+    fun step(car: CarBody, input: PlayerInput, dt: Float) {
+        val spec = car.spec
+        val fwd = car.forward
+        val right = fwd.perp() // left actually; naming: lateral axis
+        var vF = car.velocity.dot(fwd)
+        var vL = car.velocity.dot(right)
+
+        // Nitro state.
+        car.nitroActive = input.nitro && car.nitroTank > 0.01f && vF > 1f
+        if (car.nitroActive) car.nitroTank = (car.nitroTank - NITRO_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
+        val boost = if (car.nitroActive) spec.nitroBoost else 1f
+        val topSpeed = spec.maxSpeed * boost * if (car.offTrack) 0.45f else 1f
+
+        // Engine / brake / reverse.
+        val throttle = clamp(input.throttle, 0f, 1f)
+        val brake = clamp(input.brake, 0f, 1f)
+        if (throttle > 0f && vF < topSpeed) {
+            val fade = 1f - clamp(vF / topSpeed, 0f, 1f) * 0.75f
+            vF += spec.acceleration * boost * fade * throttle * dt
+        }
+        if (brake > 0f) {
+            if (vF > 0.5f) {
+                vF -= spec.brakePower * brake * dt
+            } else {
+                // Reverse.
+                vF = (vF - spec.acceleration * 0.55f * brake * dt)
+                    .coerceAtLeast(-MAX_REVERSE_SPEED)
+            }
+        }
+
+        // Rolling + aero drag, much heavier off track.
+        val drag = if (car.offTrack) 0.9f else 0.12f
+        vF -= vF * drag * dt
+        if (throttle == 0f && brake == 0f) {
+            // Engine braking toward standstill without sign flip.
+            val decel = 4f * dt
+            vF = if (abs(vF) <= decel) 0f else vF - sign(vF) * decel
+        }
+        vF = clamp(vF, -MAX_REVERSE_SPEED, topSpeed * 1.05f)
+
+        // Steering: authority peaks at low-mid speed, fades at top speed,
+        // and needs motion (no turning in place). Reverse flips steering.
+        val speedAbs = abs(vF)
+        // Minimum authority while on throttle/brake so a car nosed into a
+        // wall can always steer itself free instead of pinning forever.
+        val creep = if (throttle > 0f || brake > 0f) 0.3f else 0f
+        val steerAuthority = maxOf(creep, clamp(speedAbs / 6f, 0f, 1f)) *
+            (1f - clamp(speedAbs / spec.maxSpeed, 0f, 1f) * 0.45f)
+        val steer = clamp(input.steer, -1f, 1f)
+        val handbrake = input.handbrake && speedAbs > 4f
+        val direction = when {
+            vF > 0.1f -> 1f
+            vF < -0.1f -> -1f
+            throttle > 0f -> 1f
+            brake > 0f -> -1f
+            else -> 0f
+        }
+        car.heading = wrapAngle(
+            car.heading + steer * spec.steerRate * steerAuthority *
+                (if (handbrake) 1.5f else 1f) * direction * dt
+        )
+
+        // Grip: kill lateral velocity. Handbrake / low grip keeps the slide.
+        val grip = if (handbrake) spec.grip * 0.35f else spec.grip
+        val lateralKeep = clamp(1f - grip * 9f * dt, 0f, 1f)
+        vL *= lateralKeep
+        car.drifting = abs(vL) > 3.5f && speedAbs > 8f
+        if (car.drifting) {
+            car.nitroTank = (car.nitroTank + NITRO_REFILL_DRIFT * dt).coerceAtMost(1f)
+            vF -= vF * 0.25f * dt // drift scrub
+        } else if (speedAbs > 5f) {
+            car.nitroTank = (car.nitroTank + NITRO_REFILL_DRIVE * dt).coerceAtMost(1f)
+        }
+
+        val newFwd = car.forward
+        car.velocity = newFwd * vF + newFwd.perp() * vL
+        car.position += car.velocity * dt
+    }
+}
