@@ -524,4 +524,53 @@ class EngineTest {
         assertEquals(7, capped.dailyStreak)
         assertEquals(SaveGame.dailyRewardCoins(7).toLong(), capped.coins)
     }
+
+    @Test
+    fun `time of day resolves track default override and fog stacks with rain`() {
+        // City loop is a night track by default; oval is daytime.
+        val night = RaceEngine.create(RaceConfig(track = TrackCatalog.CITY_LOOP))
+            .snapshot()
+        assertEquals(TimeOfDay.NIGHT, night.timeOfDay)
+        val day = RaceEngine.create(RaceConfig(track = TrackCatalog.OVAL)).snapshot()
+        assertEquals(TimeOfDay.DAY, day.timeOfDay)
+        assertTrue(night.fogDensity > day.fogDensity, "night foggier than day")
+        // Player override beats the track default.
+        val overridden = RaceEngine.create(
+            RaceConfig(track = TrackCatalog.CITY_LOOP, timeOfDay = TimeOfDay.DAY)
+        ).snapshot()
+        assertEquals(TimeOfDay.DAY, overridden.timeOfDay)
+        // Rain stacks on top of the time-of-day base; explicit fog wins.
+        val rainy = RaceEngine.create(
+            RaceConfig(track = TrackCatalog.OVAL, weather = Weather.RAIN)
+        ).snapshot()
+        assertTrue(rainy.fogDensity > day.fogDensity, "rain adds fog")
+        val explicit = RaceEngine.create(
+            RaceConfig(track = TrackCatalog.OVAL, fogDensity = 0.9f)
+        ).snapshot()
+        assertEquals(0.9f, explicit.fogDensity, 0.001f)
+        val clamped = RaceEngine.create(RaceConfig(fogDensity = 5f)).snapshot()
+        assertEquals(1f, clamped.fogDensity, 0.001f)
+        // Every track declares a mood.
+        assertTrue(TrackCatalog.ALL.all { it.defaultTimeOfDay in TimeOfDay.entries })
+    }
+
+    @Test
+    fun `damage accumulates from impacts stays bounded and resets`() {
+        // Solo on the oval, full throttle with hard steering: wall hits
+        // must register visual damage without exceeding 1.
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                countdownSeconds = 0f)
+        )
+        assertEquals(0f, engine.snapshot().player.damage, 0.001f)
+        repeat(60 * 60) {
+            engine.step(1f / 60f, PlayerInput(throttle = 1f, steer = 1f))
+        }
+        val damaged = engine.snapshot().player.damage
+        assertTrue(damaged > 0f, "wall impacts should damage, was $damaged")
+        assertTrue(damaged <= 1f, "damage capped at 1, was $damaged")
+        engine.restart()
+        assertEquals(0f, engine.snapshot().player.damage, 0.001f,
+            "restart returns a clean car")
+    }
 }

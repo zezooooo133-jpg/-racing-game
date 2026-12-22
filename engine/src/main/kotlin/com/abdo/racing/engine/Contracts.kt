@@ -109,7 +109,27 @@ data class TrackSpec(
     val defaultWeather: Weather = Weather.CLEAR,
     /** Laps ui/ preselects; longer tracks suggest fewer. */
     val recommendedLaps: Int = 3,
+    /** Mood lighting ui/ preselects (player can override in RaceConfig). */
+    val defaultTimeOfDay: TimeOfDay = TimeOfDay.SUNSET,
 )
+
+/** Time of day: mood lighting + fog base. Renderer owns the palette;
+ *  engine resolves track default vs player override into the snapshot. */
+enum class TimeOfDay { DAY, SUNSET, NIGHT }
+
+/** Fog resolution shared by engine snapshot and ui/ preview. 0..1 density:
+ *  night and rain stack; explicit RaceConfig.fogDensity overrides all. */
+object RaceEnvironment {
+    fun fogDensity(timeOfDay: TimeOfDay, weather: Weather): Float {
+        val base = when (timeOfDay) {
+            TimeOfDay.DAY -> 0.04f
+            TimeOfDay.SUNSET -> 0.10f
+            TimeOfDay.NIGHT -> 0.16f
+        }
+        val rain = if (weather == Weather.RAIN) 0.22f else 0f
+        return (base + rain).coerceIn(0f, 1f)
+    }
+}
 
 object TrackCatalog {
     val CITY_LOOP = TrackSpec(
@@ -119,6 +139,7 @@ object TrackCatalog {
             Vec2(150f, 110f), Vec2(60f, 150f), Vec2(-40f, 120f), Vec2(-120f, 140f),
             Vec2(-150f, 40f), Vec2(-100f, -30f), Vec2(-140f, -100f), Vec2(-60f, -140f),
         ),
+        defaultTimeOfDay = TimeOfDay.NIGHT,
     )
     val MOUNTAIN = TrackSpec(
         id = "mountain", displayName = "الطريق الجبلي",
@@ -127,7 +148,7 @@ object TrackCatalog {
             Vec2(70f, 130f), Vec2(-20f, 90f), Vec2(-90f, 150f), Vec2(-140f, 60f),
             Vec2(-70f, 0f), Vec2(-130f, -80f), Vec2(-60f, -150f),
         ),
-        roadHalfWidth = 8f,
+        roadHalfWidth = 8f, defaultTimeOfDay = TimeOfDay.SUNSET,
     )
     val OVAL = TrackSpec(
         id = "oval", displayName = "المضمار البيضاوي",
@@ -135,7 +156,7 @@ object TrackCatalog {
             Vec2(0f, -90f), Vec2(120f, -80f), Vec2(170f, 0f), Vec2(120f, 80f),
             Vec2(0f, 90f), Vec2(-120f, 80f), Vec2(-170f, 0f), Vec2(-120f, -80f),
         ),
-        roadHalfWidth = 11f,
+        roadHalfWidth = 11f, defaultTimeOfDay = TimeOfDay.DAY,
     )
     val COASTAL = TrackSpec(
         id = "coastal", displayName = "الطريق الساحلي",
@@ -144,7 +165,7 @@ object TrackCatalog {
             Vec2(180f, 100f), Vec2(90f, 160f), Vec2(-10f, 120f), Vec2(-90f, 170f),
             Vec2(-160f, 80f), Vec2(-110f, -10f), Vec2(-170f, -90f), Vec2(-80f, -160f),
         ),
-        roadHalfWidth = 9.5f,
+        roadHalfWidth = 9.5f, defaultTimeOfDay = TimeOfDay.SUNSET,
     )
     val DESERT = TrackSpec(
         id = "desert", displayName = "رمال الصحراء",
@@ -154,6 +175,7 @@ object TrackCatalog {
             Vec2(-200f, 30f), Vec2(-120f, -60f), Vec2(-180f, -150f), Vec2(-70f, -180f),
         ),
         roadHalfWidth = 10f, defaultSurface = SurfaceType.DIRT, recommendedLaps = 2,
+        defaultTimeOfDay = TimeOfDay.DAY,
     )
     val PORT = TrackSpec(
         id = "port", displayName = "ميناء الحاويات",
@@ -162,7 +184,7 @@ object TrackCatalog {
             Vec2(150f, 60f), Vec2(60f, 60f), Vec2(60f, 140f), Vec2(-50f, 140f),
             Vec2(-50f, 50f), Vec2(-140f, 50f), Vec2(-140f, -60f), Vec2(-60f, -110f),
         ),
-        roadHalfWidth = 8.5f,
+        roadHalfWidth = 8.5f, defaultTimeOfDay = TimeOfDay.NIGHT,
     )
     val FOREST = TrackSpec(
         id = "forest", displayName = "درب الغابة",
@@ -172,7 +194,7 @@ object TrackCatalog {
             Vec2(-90f, 0f), Vec2(-150f, -70f), Vec2(-70f, -130f),
         ),
         roadHalfWidth = 7.5f, defaultSurface = SurfaceType.GRAVEL,
-        defaultWeather = Weather.RAIN,
+        defaultWeather = Weather.RAIN, defaultTimeOfDay = TimeOfDay.DAY,
     )
     val PRO_CIRCUIT = TrackSpec(
         id = "pro_circuit", displayName = "الحلبة الاحترافية",
@@ -182,6 +204,7 @@ object TrackCatalog {
             Vec2(-200f, 90f), Vec2(-150f, -20f), Vec2(-210f, -120f), Vec2(-90f, -190f),
         ),
         roadHalfWidth = 10.5f, recommendedLaps = 5,
+        defaultTimeOfDay = TimeOfDay.DAY,
     )
     /** All 8 tracks from the roadmap; ids are stable save-game keys. */
     val ALL = listOf(CITY_LOOP, MOUNTAIN, OVAL, COASTAL, DESERT, PORT, FOREST, PRO_CIRCUIT)
@@ -293,6 +316,10 @@ data class RaceConfig(
     /** Boost pads / nitro pickups / explosive barrels on track (see
      *  TrackElements.kt). On by default; ui/ can disable for pure laps. */
     val trackElements: Boolean = true,
+    /** null = track's defaultTimeOfDay; set to override mood lighting. */
+    val timeOfDay: TimeOfDay? = null,
+    /** null = derived from time of day + weather (RaceEnvironment). */
+    val fogDensity: Float? = null,
 )
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
@@ -327,6 +354,9 @@ data class CarSnapshot(
     val boostPadActive: Boolean = false,
     /** AI driving personality (null for the player); ui/ badges opponents. */
     val aiPersonality: AiPersonality? = null,
+    /** Visual damage 0..1 from impacts/barrels; renderer dents/smokes,
+     *  physics is unaffected (roadmap: visual damage, no death spiral). */
+    val damage: Float = 0f,
 )
 
 data class CameraSnapshot(
@@ -359,6 +389,10 @@ data class RaceSnapshot(
     /** Boost pads / nitro pickups / barrels for rendering; empty when
      *  [RaceConfig.trackElements] is off. Positions are constant per race. */
     val trackElements: List<TrackElementSnapshot> = emptyList(),
+    /** Resolved mood lighting (config override or track default). */
+    val timeOfDay: TimeOfDay = TimeOfDay.SUNSET,
+    /** Resolved fog 0..1 for renderer distance fade / ui preview. */
+    val fogDensity: Float = 0f,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }

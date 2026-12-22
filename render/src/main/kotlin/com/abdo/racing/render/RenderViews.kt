@@ -42,12 +42,44 @@ class RaceRenderView @JvmOverloads constructor(
         val snap = snapshot
         // Sky + ground (mood lighting; rain darkens)
         val rainy = snap?.weather == Weather.RAIN
+        val tod = snap?.timeOfDay ?: TimeOfDay.SUNSET
+        // Mood palette per time of day (rain greys every palette out).
+        val (skyTop, skyBottom) = when {
+            rainy -> 0xFF2A3542.toInt() to 0xFF5A6B7A.toInt()
+            tod == TimeOfDay.DAY -> 0xFF3E8FE0.toInt() to 0xFFBFE3F5.toInt()
+            tod == TimeOfDay.NIGHT -> 0xFF060B1E.toInt() to 0xFF1B2A4A.toInt()
+            else -> 0xFF1B2A4A.toInt() to 0xFFFF9A5C.toInt() // SUNSET
+        }
         paint.shader = LinearGradient(0f, 0f, 0f, h * 0.55f,
-            if (rainy) 0xFF2A3542.toInt() else 0xFF1B2A4A.toInt(),
-            if (rainy) 0xFF5A6B7A.toInt() else 0xFFFF9A5C.toInt(), Shader.TileMode.CLAMP)
+            skyTop, skyBottom, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h * 0.55f, paint); paint.shader = null
-        paint.color = when (snap?.surface) {
-            SurfaceType.DIRT -> 0xFF6B4A2F.toInt(); SurfaceType.GRAVEL -> 0xFF5C5548.toInt()
+        if (!rainy) {
+            if (tod == TimeOfDay.NIGHT) {
+                // Deterministic star field + moon.
+                paint.color = 0xCCFFFFFF.toInt()
+                for (i in 0 until 70) {
+                    val sx = (i * 173 % 1000) / 1000f * w
+                    val sy = (i * 97 % 1000) / 1000f * h * 0.42f
+                    c.drawCircle(sx, sy, if (i % 7 == 0) 2f else 1.1f, paint)
+                }
+                paint.color = 0xFFF4EFD8.toInt()
+                c.drawCircle(w * 0.82f, h * 0.14f, h * 0.045f, paint)
+                paint.color = skyTop
+                c.drawCircle(w * 0.835f, h * 0.13f, h * 0.04f, paint)
+            } else {
+                // Sun: high and pale by day, low and warm at sunset.
+                val sunY = if (tod == TimeOfDay.DAY) h * 0.13f else h * 0.40f
+                paint.color = if (tod == TimeOfDay.DAY) 0x66FFF6D8 else 0x55FF8A3C
+                c.drawCircle(w * 0.78f, sunY, h * 0.11f, paint)
+                paint.color = if (tod == TimeOfDay.DAY) 0xFFFFF6D8.toInt() else 0xFFFFB35C.toInt()
+                c.drawCircle(w * 0.78f, sunY, h * 0.055f, paint)
+            }
+        }
+        paint.color = when {
+            tod == TimeOfDay.NIGHT -> 0xFF0E241A.toInt()
+            snap?.surface == SurfaceType.DIRT -> 0xFF6B4A2F.toInt()
+            snap?.surface == SurfaceType.GRAVEL -> 0xFF5C5548.toInt()
+            tod == TimeOfDay.DAY -> 0xFF2E7D4F.toInt()
             else -> 0xFF1E4634.toInt()
         }
         c.drawRect(0f, h * 0.55f, w, h, paint)
@@ -141,7 +173,7 @@ class RaceRenderView @JvmOverloads constructor(
         for ((car, p) in sorted) {
             val depth = p[2]; val size = (focal * 1.9f / depth).coerceIn(4f, w * 0.45f)
             val rel = car.heading - cam.heading
-            drawCar(c, p[0], p[1], size, rel, car, graphicsSettings)
+            drawCar(c, p[0], p[1], size, rel, car, graphicsSettings, tod)
         }
         if (rainy && graphicsSettings.particles) {
             paint.color = 0x66BFD8FF.toInt(); paint.strokeWidth = 1.5f
@@ -152,6 +184,16 @@ class RaceRenderView @JvmOverloads constructor(
                 c.drawLine(x, y, x - 4f, y + 14f, paint)
             }
         }
+        if (snap.fogDensity > 0.01f) {
+            // Distance fog: strongest at horizon, clear at the camera.
+            val fogColor = when (tod) {
+                TimeOfDay.DAY -> 0xDCEAF2; TimeOfDay.NIGHT -> 0x141E33; else -> 0xE8B48C
+            }
+            val alpha = (snap.fogDensity.coerceIn(0f, 1f) * 200).toInt()
+            paint.shader = LinearGradient(0f, h * 0.30f, 0f, h,
+                (alpha shl 24) or fogColor, fogColor, Shader.TileMode.CLAMP)
+            c.drawRect(0f, h * 0.30f, w, h, paint); paint.shader = null
+        }
         if (graphicsSettings.postEffects) { // vignette
             paint.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.75f,
                 0, 0x66000000.toInt(), Shader.TileMode.CLAMP)
@@ -160,13 +202,31 @@ class RaceRenderView @JvmOverloads constructor(
     }
 
     private fun drawCar(c: Canvas, x: Float, y: Float, s: Float, rel: Float,
-                        car: CarSnapshot, gs: GraphicsSettings) {
+                        car: CarSnapshot, gs: GraphicsSettings,
+                        tod: TimeOfDay = TimeOfDay.SUNSET) {
         val colors = intArrayOf(0xFFE63B2E.toInt(), 0xFF2E7DE6.toInt(), 0xFFF2B705.toInt(),
             0xFF2EB872.toInt(), 0xFF9B4DE6.toInt(), 0xFFE6E6E6.toInt())
         val base = if (car.isPlayer) 0xFFE63B2E.toInt() else colors[abs(car.id) % colors.size]
         if (gs.shadows && gs.maxShadowCasters > 0) {
             paint.color = 0x55000000.toInt()
             c.drawOval(RectF(x - s * 0.55f, y - s * 0.08f, x + s * 0.55f, y + s * 0.10f), paint)
+        }
+        if (tod == TimeOfDay.NIGHT) {
+            // Headlight pool ahead of the car (cheap radial glow).
+            paint.shader = RadialGradient(x, y + s * 0.35f, s * 1.15f,
+                0x55FFE9A8, 0, Shader.TileMode.CLAMP)
+            c.drawOval(RectF(x - s * 0.85f, y - s * 0.05f, x + s * 0.85f, y + s * 0.75f), paint)
+            paint.shader = null
+        }
+        if (car.damage > 0.55f && gs.particles) {
+            // Engine smoke once damage is heavy; density grows with damage.
+            val puffs = 2 + (car.damage * 4).toInt()
+            for (i in 0 until puffs) {
+                val rise = ((i * 37 % 10) / 10f) * s * 0.55f
+                paint.color = 0x55333333.toInt()
+                c.drawCircle(x + sin(i * 2.3f) * s * 0.14f, y - s * 0.62f - rise,
+                    s * (0.10f + i * 0.025f), paint)
+            }
         }
         if (car.boostPadActive && gs.particles) {
             paint.color = 0xCCFF8A2A.toInt()
@@ -188,6 +248,19 @@ class RaceRenderView @JvmOverloads constructor(
         // Body, cabin, wheels, lights
         paint.color = base
         c.drawRoundRect(RectF(x - s * 0.5f + skew, y - s * 0.42f, x + s * 0.5f + skew, y), s * 0.12f, s * 0.12f, paint)
+        if (car.damage > 0.05f) {
+            // Dents/scratches scale with damage (visual only).
+            paint.color = ((car.damage * 110).toInt() shl 24) or 0x1A1A1A
+            c.drawRoundRect(RectF(x - s * 0.5f + skew, y - s * 0.42f, x + s * 0.5f + skew, y), s * 0.12f, s * 0.12f, paint)
+            paint.color = 0xAA222222.toInt(); paint.strokeWidth = max(1f, s * 0.02f)
+            paint.style = Paint.Style.STROKE
+            val scratches = 1 + (car.damage * 4).toInt()
+            for (i in 0 until scratches) {
+                val sx = x - s * 0.35f + skew + i * s * 0.16f
+                c.drawLine(sx, y - s * 0.36f, sx + s * 0.10f, y - s * 0.10f, paint)
+            }
+            paint.style = Paint.Style.FILL
+        }
         paint.color = shade(base, 0.65f)
         c.drawRoundRect(RectF(x - s * 0.34f + skew, y - s * 0.72f, x + s * 0.34f + skew, y - s * 0.38f), s * 0.1f, s * 0.1f, paint)
         paint.color = 0xFF101820.toInt()

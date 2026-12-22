@@ -156,3 +156,12 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   و`claimDailyReward(epochDay)` مكافأة يومية بسلسلة لحد ٧ أيام
   (null لو اتاخدت النهاردة). تسوية السباق: ui/ يضيف totalCoins
   لـ save.coins ويحدّث stats/unlockedAchievementIds من Settlement.
+
+## الأجواء والضرر البصري (إضافة 2026-12-22)
+- كل مسار له `defaultTimeOfDay` (DAY/SUNSET/NIGHT) وui/ يعرضه في
+  اختيار المسار؛ اللاعب يغيّره بـ `RaceConfig.timeOfDay` (null =
+  افتراضي المسار). الضباب `snap.fogDensity` ٠..١ محلول من وقت
+  اليوم + المطر، أو صريحًا من `RaceConfig.fogDensity`.
+- `car.damage` ٠..١ ضرر بصري من التصادمات والبراميل؛ الرندر
+  بيخبط ويدخّن على قدّه، والفيزياء ما بتتأثرش. ui/ يقدر يعرض
+  مؤشر حالة عربية من نفس الحقل.

@@ -42,6 +42,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var driftGraceLeft = 0f // seconds of combo grace after a slide ends
         var lastBoostPadMs = Long.MIN_VALUE / 2
         var boostFlameUntilMs = 0L
+        var damage = 0f // visual only, 0..1
     }
 
     private val track = Track(config.track)
@@ -173,6 +174,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             racer.nearest = nearest
             racer.body.offTrack = abs(nearest.lateral) > track.halfWidth
             Collision.resolveWall(racer.body, nearest, track.halfWidth)?.let { hit ->
+                addDamage(racer, (hit.impactSpeed - 2.5f) / 80f)
                 events += RaceEvent.Collision(racer.id, hit.impactSpeed, withWall = true)
             }
             updateProgress(racer, nearest)
@@ -185,6 +187,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
 
         for (hit in Collision.resolveCars(bodies)) {
+            // resolveCars indexes bodies in racer order, ids match slots.
+            racers.getOrNull(hit.aId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
+            racers.getOrNull(hit.bId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
             events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false)
             events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false)
         }
@@ -346,11 +351,19 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                         val side = away.dot(body.forward.perp())
                         body.heading = wrapAngle(body.heading +
                             (if (side >= 0f) 1f else -1f) * 0.35f)
+                        addDamage(racer, 0.08f)
                         events += RaceEvent.BarrelExploded(racer.id, element.position)
                     }
                 }
             }
         }
+    }
+
+    /** Visual damage accumulates per impact, capped per hit so one
+     *  scrape cannot total the car; reset with the grid. */
+    private fun addDamage(racer: Racer, amount: Float) {
+        if (amount <= 0f) return
+        racer.damage = (racer.damage + amount.coerceAtMost(0.25f)).coerceAtMost(1f)
     }
 
     private fun rankings(): Map<Int, Int> {
@@ -395,6 +408,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     driftCombo = racer.driftCombo,
                     boostPadActive = raceTimeMs < racer.boostFlameUntilMs,
                     aiPersonality = racer.ai?.personality,
+                    damage = racer.damage,
                 )
             },
             camera = camera.update(player().body, FIXED_DT),
@@ -409,6 +423,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             ) (nextEliminationAtMs - raceTimeMs).coerceAtLeast(0L) else null,
             aliveCount = racers.count { !it.finished && !it.eliminated },
             trackElements = elements.map { it.snapshot() },
+            timeOfDay = config.timeOfDay ?: config.track.defaultTimeOfDay,
+            fogDensity = (config.fogDensity ?: RaceEnvironment.fogDensity(
+                config.timeOfDay ?: config.track.defaultTimeOfDay, config.weather,
+            )).coerceIn(0f, 1f),
         )
     }
 
