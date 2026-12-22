@@ -1,0 +1,112 @@
+package com.abdo.racing.engine
+
+/**
+ * One-call race settlement + weekly challenges. Pure Kotlin: ui/ calls
+ * [RaceSettlement.settle] once when a race finishes, then credits
+ * [Settlement.totalCoins], saves [Settlement.updatedStats] and shows the
+ * breakdown — so coins, XP, achievements and level-ups can never drift
+ * apart across screens. Weekly challenges are seeded by week number, so
+ * every player sees the same three without a server.
+ */
+data class Settlement(
+    val placementCoins: Int,
+    val driftCoins: Int,
+    val achievementCoins: Int,
+    val totalCoins: Int,
+    val xpGained: Long,
+    val levelBefore: Int,
+    val levelAfter: Int,
+    val newAchievements: List<Achievement>,
+    val updatedStats: PlayerStats,
+) {
+    val leveledUp: Boolean get() = levelAfter > levelBefore
+}
+
+object RaceSettlement {
+    fun settle(
+        stats: PlayerStats,
+        positionInRace: Int,
+        fieldSize: Int,
+        mode: RaceMode,
+        driftScore: Long = 0L,
+        unlockedAchievementIds: Set<String> = emptySet(),
+    ): Settlement {
+        val placement = RaceRewards.coinsFor(positionInRace, fieldSize, mode)
+        val drift = if (mode == RaceMode.DRIFT) RaceRewards.driftBonus(driftScore) else 0
+        val xp = Progression.xpFor(positionInRace, mode)
+        // Apply the race first (coins included) so coin/XP achievements
+        // earned by THIS race unlock in the same settlement.
+        var updated = stats.applyRace(positionInRace, mode, driftScore)
+            .copy(coinsEarned = stats.coinsEarned + placement + drift)
+        val fresh = Achievements.newlyEarned(updated, unlockedAchievementIds)
+        val achievementCoins = fresh.sumOf { it.rewardCoins }
+        if (achievementCoins > 0) {
+            updated = updated.copy(coinsEarned = updated.coinsEarned + achievementCoins)
+        }
+        return Settlement(
+            placementCoins = placement,
+            driftCoins = drift,
+            achievementCoins = achievementCoins,
+            totalCoins = placement + drift + achievementCoins,
+            xpGained = xp,
+            levelBefore = Progression.levelForXp(stats.xp),
+            levelAfter = Progression.levelForXp(updated.xp),
+            newAchievements = fresh,
+            updatedStats = updated,
+        )
+    }
+}
+
+/** What a weekly challenge counts; ui/ feeds the week's deltas. */
+enum class WeeklyMetric { RACES, WINS, PODIUMS, DRIFT_SCORE, DAILY_CHALLENGES }
+
+data class WeeklyChallenge(
+    val id: String,
+    val displayName: String,
+    val metric: WeeklyMetric,
+    val target: Long,
+    val rewardCoins: Int,
+) {
+    fun progress(value: Long): Float =
+        if (target <= 0L) 1f else (value.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+    fun isComplete(value: Long): Boolean = value >= target
+}
+
+object WeeklyChallenges {
+    private val POOL = listOf(
+        WeeklyChallenge("w_races_10", "العب ١٠ سباقات", WeeklyMetric.RACES, 10, 1500),
+        WeeklyChallenge("w_races_25", "العب ٢٥ سباقًا", WeeklyMetric.RACES, 25, 3500),
+        WeeklyChallenge("w_wins_3", "اكسب ٣ سباقات", WeeklyMetric.WINS, 3, 2000),
+        WeeklyChallenge("w_wins_8", "اكسب ٨ سباقات", WeeklyMetric.WINS, 8, 5000),
+        WeeklyChallenge("w_podiums_6", "٦ منصات تتويج", WeeklyMetric.PODIUMS, 6, 2500),
+        WeeklyChallenge("w_drift_20k", "٢٠ ألف نقطة دريفت", WeeklyMetric.DRIFT_SCORE, 20_000, 3000),
+        WeeklyChallenge("w_drift_60k", "٦٠ ألف نقطة دريفت", WeeklyMetric.DRIFT_SCORE, 60_000, 7000),
+        WeeklyChallenge("w_daily_5", "٥ تحديات يومية", WeeklyMetric.DAILY_CHALLENGES, 5, 2500),
+    )
+
+    /**
+     * The three challenges for [weekIndex] (e.g. epochDay / 7). Deterministic
+     * rotation: consecutive weeks differ, same week always matches, and the
+     * three metrics are always distinct.
+     */
+    fun forWeek(weekIndex: Long): List<WeeklyChallenge> {
+        val start = ((weekIndex % POOL.size) + POOL.size).toInt() % POOL.size
+        val picked = mutableListOf<WeeklyChallenge>()
+        var i = 0
+        while (picked.size < 3 && i < POOL.size) {
+            val candidate = POOL[(start + i * 3) % POOL.size]
+            if (picked.none { it.metric == candidate.metric }) picked += candidate
+            i++
+        }
+        return picked
+    }
+
+    /** Metric value from stats gained since the week started. */
+    fun valueFor(metric: WeeklyMetric, weekDelta: PlayerStats): Long = when (metric) {
+        WeeklyMetric.RACES -> weekDelta.races.toLong()
+        WeeklyMetric.WINS -> weekDelta.wins.toLong()
+        WeeklyMetric.PODIUMS -> weekDelta.podiums.toLong()
+        WeeklyMetric.DRIFT_SCORE -> weekDelta.driftScoreTotal
+        WeeklyMetric.DAILY_CHALLENGES -> weekDelta.dailyChallengesPlayed.toLong()
+    }
+}

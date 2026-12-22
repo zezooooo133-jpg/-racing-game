@@ -435,4 +435,41 @@ class EngineTest {
         assertTrue(Progression.xpFor(1, RaceMode.QUICK_RACE) >
             Progression.xpFor(6, RaceMode.QUICK_RACE))
     }
+
+    @Test
+    fun `settlement pays coins xp achievements and level in one call`() {
+        val s = RaceSettlement.settle(PlayerStats(), 1, 6, RaceMode.QUICK_RACE)
+        assertEquals(RaceRewards.coinsFor(1, 6, RaceMode.QUICK_RACE), s.placementCoins)
+        assertTrue(s.totalCoins > s.placementCoins, "first race+win achievements pay too")
+        assertEquals(s.placementCoins + s.achievementCoins, s.totalCoins)
+        assertEquals(s.totalCoins.toLong(), s.updatedStats.coinsEarned)
+        assertEquals(1, s.updatedStats.races); assertEquals(1, s.updatedStats.wins)
+        assertTrue(s.xpGained > 0 && s.levelAfter >= s.levelBefore)
+        assertTrue(s.newAchievements.map { it.id }.containsAll(listOf("first_race", "first_win")))
+        // Already-unlocked achievements are never re-paid.
+        val again = RaceSettlement.settle(s.updatedStats, 1, 6, RaceMode.QUICK_RACE,
+            unlockedAchievementIds = s.newAchievements.map { it.id }.toSet())
+        assertTrue(again.newAchievements.none { it.id == "first_win" })
+        // Drift mode adds score coins on top of placement.
+        val drift = RaceSettlement.settle(PlayerStats(races = 5), 2, 6, RaceMode.DRIFT,
+            driftScore = 20_000, unlockedAchievementIds = Achievements.ALL.map { it.id }.toSet())
+        assertTrue(drift.driftCoins > 0)
+        assertEquals(drift.placementCoins + drift.driftCoins, drift.totalCoins)
+    }
+
+    @Test
+    fun `weekly challenges are deterministic distinct and trackable`() {
+        val week = WeeklyChallenges.forWeek(2900)
+        assertEquals(3, week.size)
+        assertEquals(week, WeeklyChallenges.forWeek(2900), "same week, same challenges")
+        assertEquals(3, week.map { it.metric }.toSet().size, "distinct metrics")
+        assertTrue(WeeklyChallenges.forWeek(2901) != week, "next week rotates")
+        val delta = PlayerStats(races = 12, wins = 4, podiums = 6,
+            driftScoreTotal = 25_000, dailyChallengesPlayed = 5)
+        for (c in week) {
+            val v = WeeklyChallenges.valueFor(c.metric, delta)
+            assertTrue(c.progress(v) in 0f..1f)
+            assertEquals(v >= c.target, c.isComplete(v))
+        }
+    }
 }

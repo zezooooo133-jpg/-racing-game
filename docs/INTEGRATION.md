@@ -129,3 +129,15 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   `Progression` (XP لكل مركز ووضع، مستوى لحد ٥٠، نسبة تقدم للشريط)،
   و١٤ إنجازًا في `Achievements` — `newlyEarned(stats, unlockedIds)`
   يرجع الجديد بس عشان ui/ يدفع مكافأته مرة واحدة ويحفظ معرفاته.
+
+## تسوية النتيجة والتحديات الأسبوعية (إضافة 2026-12-22)
+- عند نهاية أي سباق ui/ ينادي مرة واحدة
+  `RaceSettlement.settle(stats, position, fieldSize, mode, driftScore, unlockedIds)`
+  ويرجع `Settlement`: عملات المركز + الدريفت + الإنجازات الجديدة،
+  XP، المستوى قبل/بعد (`leveledUp`)، والإحصائيات المحدثة جاهزة للحفظ
+  (`updatedStats.encode()`). ui/ يضيف `totalCoins` للمحفظة ويحفظ
+  معرفات `newAchievements` عشان ما تتدفعش تاني.
+- تحديات أسبوعية في `WeeklyChallenges.forWeek(epochDay / 7)`: ٣ تحديات
+  حتمية بمقاييس مختلفة (سباقات/فوز/منصات/دريفت/تحديات يومية)، نفس
+  الأسبوع = نفس التحديات لكل اللاعبين من غير سيرفر، و
+  `valueFor(metric, weekDelta)` + `progress()/isComplete()` للعرض.
