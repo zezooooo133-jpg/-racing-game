@@ -40,6 +40,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var driftScore = 0.0
         var driftCombo = 1f
         var driftGraceLeft = 0f // seconds of combo grace after a slide ends
+        var lastBoostPadMs = Long.MIN_VALUE / 2
+        var boostFlameUntilMs = 0L
     }
 
     private val track = Track(config.track)
@@ -53,6 +55,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private var accumulator = 0f
     private var finishCounter = 0
     private var nextEliminationAtMs = Long.MAX_VALUE
+    private var elements: List<TrackElement> = emptyList()
 
     init { reset() }
 
@@ -104,6 +107,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         finishCounter = 0
         nextEliminationAtMs =
             (config.eliminationIntervalSeconds.coerceAtLeast(1f) * 1000f).toLong()
+        elements = if (config.trackElements) TrackElements.build(track) else emptyList()
         events.clear()
         camera.reset(player().body)
     }
@@ -169,6 +173,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             updateProgress(racer, nearest)
         }
 
+        updateTrackElements()
         updateDriftScoring(dt)
         if (config.mode == RaceMode.ELIMINATION && phase == RacePhase.RACING) {
             updateElimination()
@@ -286,6 +291,63 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
     }
 
+    /**
+     * Boost pads / nitro pickups / explosive barrels. Pads need forward
+     * motion roughly along the road (no reverse/wrong-way farming) and a
+     * per-car cooldown; pickups and barrels deactivate and respawn.
+     */
+    private fun updateTrackElements() {
+        if (elements.isEmpty()) return
+        for (element in elements) {
+            if (!element.active && raceTimeMs >= element.respawnAtMs) {
+                element.active = true
+            }
+        }
+        for (racer in racers) {
+            if (racer.finished || racer.eliminated) continue
+            val body = racer.body
+            for (element in elements) {
+                if (!element.active) continue
+                val reach = element.radius + body.spec.radius
+                if (body.position.distanceTo(element.position) > reach) continue
+                when (element.kind) {
+                    TrackElementKind.BOOST_PAD -> {
+                        val aligned = body.forward.dot(Vec2.fromAngle(element.heading)) > 0.3f
+                        if (body.forwardSpeed > 3f && aligned &&
+                            raceTimeMs - racer.lastBoostPadMs >= TrackElements.BOOST_COOLDOWN_MS
+                        ) {
+                            racer.lastBoostPadMs = raceTimeMs
+                            racer.boostFlameUntilMs = raceTimeMs + TrackElements.BOOST_FLAME_MS
+                            body.velocity += body.forward * TrackElements.BOOST_IMPULSE
+                            body.nitroTank = (body.nitroTank +
+                                TrackElements.BOOST_NITRO_GAIN).coerceAtMost(1f)
+                            events += RaceEvent.BoostPadHit(racer.id)
+                        }
+                    }
+                    TrackElementKind.NITRO_PICKUP -> {
+                        element.active = false
+                        element.respawnAtMs = raceTimeMs + TrackElements.PICKUP_RESPAWN_MS
+                        body.nitroTank = (body.nitroTank +
+                            TrackElements.PICKUP_NITRO_GAIN).coerceAtMost(1f)
+                        events += RaceEvent.NitroPickup(racer.id)
+                    }
+                    TrackElementKind.EXPLOSIVE_BARREL -> {
+                        element.active = false
+                        element.respawnAtMs = raceTimeMs + TrackElements.BARREL_RESPAWN_MS
+                        val away = (body.position - element.position).normalized()
+                        body.velocity = body.velocity * TrackElements.BARREL_SPEED_KEEP +
+                            away * TrackElements.BARREL_PUSH
+                        // Blast yaws the car toward the side it was pushed.
+                        val side = away.dot(body.forward.perp())
+                        body.heading = wrapAngle(body.heading +
+                            (if (side >= 0f) 1f else -1f) * 0.35f)
+                        events += RaceEvent.BarrelExploded(racer.id, element.position)
+                    }
+                }
+            }
+        }
+    }
+
     private fun rankings(): Map<Int, Int> {
         val sorted = racers.sortedWith(
             compareByDescending<Racer> { it.finished }
@@ -326,6 +388,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     eliminated = racer.eliminated,
                     driftScore = racer.driftScore.toLong(),
                     driftCombo = racer.driftCombo,
+                    boostPadActive = raceTimeMs < racer.boostFlameUntilMs,
                 )
             },
             camera = camera.update(player().body, FIXED_DT),
@@ -339,6 +402,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 phase == RacePhase.RACING
             ) (nextEliminationAtMs - raceTimeMs).coerceAtLeast(0L) else null,
             aliveCount = racers.count { !it.finished && !it.eliminated },
+            trackElements = elements.map { it.snapshot() },
         )
     }
 

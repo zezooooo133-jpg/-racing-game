@@ -44,18 +44,56 @@ data class CarSpec(
     val radius: Float = 1.1f,
     /** Nitro boost multiplier on acceleration/top speed. */
     val nitroBoost: Float = 1.45f,
+    /** Garage class for ui/ filtering; additive, defaults keep old code compiling. */
+    val carClass: CarClass = CarClass.SPORT,
+    /** Unlock price in coins (0 = owned from the start). ui/ owns the wallet. */
+    val priceCoins: Int = 0,
 )
+
+/** Garage classes from the roadmap; ui/ groups/filters the catalog by these. */
+enum class CarClass { STARTER, SPORT, DRIFT, MUSCLE, CLASSIC, RALLY, SUPERCAR, HYPER }
 
 object CarCatalog {
     val STARTER = CarSpec("starter", "البداية", maxSpeed = 42f, acceleration = 14f,
-        brakePower = 26f, steerRate = 2.6f, grip = 0.86f)
+        brakePower = 26f, steerRate = 2.6f, grip = 0.86f,
+        carClass = CarClass.STARTER, priceCoins = 0)
+    val HATCH = CarSpec("hatch", "هاتشباك المدينة", maxSpeed = 45f, acceleration = 15.5f,
+        brakePower = 28f, steerRate = 3.0f, grip = 0.88f, radius = 1.0f,
+        carClass = CarClass.STARTER, priceCoins = 800)
+    val SEDAN = CarSpec("sedan", "سيدان عائلية", maxSpeed = 48f, acceleration = 16f,
+        brakePower = 29f, steerRate = 2.7f, grip = 0.87f, radius = 1.15f,
+        carClass = CarClass.STARTER, priceCoins = 1500)
     val SPORT = CarSpec("sport", "رياضية", maxSpeed = 55f, acceleration = 19f,
-        brakePower = 32f, steerRate = 2.9f, grip = 0.82f)
+        brakePower = 32f, steerRate = 2.9f, grip = 0.82f,
+        carClass = CarClass.SPORT, priceCoins = 4000)
     val DRIFT = CarSpec("drift", "دريفت", maxSpeed = 50f, acceleration = 18f,
-        brakePower = 30f, steerRate = 3.3f, grip = 0.62f)
+        brakePower = 30f, steerRate = 3.3f, grip = 0.62f,
+        carClass = CarClass.DRIFT, priceCoins = 4500)
+    val MUSCLE = CarSpec("muscle", "عضلات أمريكية", maxSpeed = 58f, acceleration = 22f,
+        brakePower = 28f, steerRate = 2.4f, grip = 0.72f, radius = 1.2f, nitroBoost = 1.55f,
+        carClass = CarClass.MUSCLE, priceCoins = 7000)
+    val CLASSIC = CarSpec("classic", "كلاسيك السبعينات", maxSpeed = 52f, acceleration = 17f,
+        brakePower = 26f, steerRate = 2.8f, grip = 0.76f,
+        carClass = CarClass.CLASSIC, priceCoins = 9000)
+    val RALLY = CarSpec("rally", "رالي ترابي", maxSpeed = 53f, acceleration = 20f,
+        brakePower = 34f, steerRate = 3.2f, grip = 0.8f,
+        carClass = CarClass.RALLY, priceCoins = 11000)
+    val GT = CarSpec("gt", "جي تي للمسافات", maxSpeed = 62f, acceleration = 21f,
+        brakePower = 36f, steerRate = 2.8f, grip = 0.88f, nitroBoost = 1.5f,
+        carClass = CarClass.SPORT, priceCoins = 16000)
     val SUPERCAR = CarSpec("supercar", "خارقة", maxSpeed = 68f, acceleration = 25f,
-        brakePower = 40f, steerRate = 3.0f, grip = 0.9f, nitroBoost = 1.6f)
-    val ALL = listOf(STARTER, SPORT, DRIFT, SUPERCAR)
+        brakePower = 40f, steerRate = 3.0f, grip = 0.9f, nitroBoost = 1.6f,
+        carClass = CarClass.SUPERCAR, priceCoins = 30000)
+    val HYPER = CarSpec("hyper", "هايبر المستقبل", maxSpeed = 76f, acceleration = 29f,
+        brakePower = 45f, steerRate = 3.1f, grip = 0.92f, nitroBoost = 1.7f,
+        carClass = CarClass.HYPER, priceCoins = 60000)
+    val DRIFT_PRO = CarSpec("drift_pro", "دريفت المحترفين", maxSpeed = 57f, acceleration = 21f,
+        brakePower = 33f, steerRate = 3.5f, grip = 0.58f, nitroBoost = 1.5f,
+        carClass = CarClass.DRIFT, priceCoins = 20000)
+    /** All 12 garage cars, cheapest first; ids are stable save-game keys. */
+    val ALL = listOf(STARTER, HATCH, SEDAN, SPORT, DRIFT, MUSCLE, CLASSIC,
+        RALLY, GT, DRIFT_PRO, SUPERCAR, HYPER)
+    fun byId(id: String): CarSpec? = ALL.firstOrNull { it.id == id }
 }
 
 /** A track is control points for a closed spline plus road width.
@@ -65,6 +103,12 @@ data class TrackSpec(
     val displayName: String,
     val controlPoints: List<Vec2>,
     val roadHalfWidth: Float = 9f,
+    /** Surface ui/ preselects for this track (player can still override). */
+    val defaultSurface: SurfaceType = SurfaceType.ASPHALT,
+    /** Weather ui/ preselects for this track. */
+    val defaultWeather: Weather = Weather.CLEAR,
+    /** Laps ui/ preselects; longer tracks suggest fewer. */
+    val recommendedLaps: Int = 3,
 )
 
 object TrackCatalog {
@@ -93,7 +137,55 @@ object TrackCatalog {
         ),
         roadHalfWidth = 11f,
     )
-    val ALL = listOf(CITY_LOOP, MOUNTAIN, OVAL)
+    val COASTAL = TrackSpec(
+        id = "coastal", displayName = "الطريق الساحلي",
+        controlPoints = listOf(
+            Vec2(0f, -150f), Vec2(110f, -130f), Vec2(170f, -50f), Vec2(130f, 30f),
+            Vec2(180f, 100f), Vec2(90f, 160f), Vec2(-10f, 120f), Vec2(-90f, 170f),
+            Vec2(-160f, 80f), Vec2(-110f, -10f), Vec2(-170f, -90f), Vec2(-80f, -160f),
+        ),
+        roadHalfWidth = 9.5f,
+    )
+    val DESERT = TrackSpec(
+        id = "desert", displayName = "رمال الصحراء",
+        controlPoints = listOf(
+            Vec2(0f, -170f), Vec2(130f, -140f), Vec2(190f, -30f), Vec2(120f, 60f),
+            Vec2(170f, 150f), Vec2(40f, 180f), Vec2(-80f, 130f), Vec2(-180f, 160f),
+            Vec2(-200f, 30f), Vec2(-120f, -60f), Vec2(-180f, -150f), Vec2(-70f, -180f),
+        ),
+        roadHalfWidth = 10f, defaultSurface = SurfaceType.DIRT, recommendedLaps = 2,
+    )
+    val PORT = TrackSpec(
+        id = "port", displayName = "ميناء الحاويات",
+        controlPoints = listOf(
+            Vec2(0f, -110f), Vec2(80f, -110f), Vec2(80f, -30f), Vec2(150f, -30f),
+            Vec2(150f, 60f), Vec2(60f, 60f), Vec2(60f, 140f), Vec2(-50f, 140f),
+            Vec2(-50f, 50f), Vec2(-140f, 50f), Vec2(-140f, -60f), Vec2(-60f, -110f),
+        ),
+        roadHalfWidth = 8.5f,
+    )
+    val FOREST = TrackSpec(
+        id = "forest", displayName = "درب الغابة",
+        controlPoints = listOf(
+            Vec2(0f, -140f), Vec2(60f, -80f), Vec2(20f, -10f), Vec2(100f, 40f),
+            Vec2(60f, 120f), Vec2(-30f, 80f), Vec2(-80f, 150f), Vec2(-150f, 70f),
+            Vec2(-90f, 0f), Vec2(-150f, -70f), Vec2(-70f, -130f),
+        ),
+        roadHalfWidth = 7.5f, defaultSurface = SurfaceType.GRAVEL,
+        defaultWeather = Weather.RAIN,
+    )
+    val PRO_CIRCUIT = TrackSpec(
+        id = "pro_circuit", displayName = "الحلبة الاحترافية",
+        controlPoints = listOf(
+            Vec2(0f, -180f), Vec2(140f, -160f), Vec2(200f, -60f), Vec2(140f, 20f),
+            Vec2(190f, 110f), Vec2(100f, 190f), Vec2(-20f, 150f), Vec2(-120f, 190f),
+            Vec2(-200f, 90f), Vec2(-150f, -20f), Vec2(-210f, -120f), Vec2(-90f, -190f),
+        ),
+        roadHalfWidth = 10.5f, recommendedLaps = 5,
+    )
+    /** All 8 tracks from the roadmap; ids are stable save-game keys. */
+    val ALL = listOf(CITY_LOOP, MOUNTAIN, OVAL, COASTAL, DESERT, PORT, FOREST, PRO_CIRCUIT)
+    fun byId(id: String): TrackSpec? = ALL.firstOrNull { it.id == id }
 }
 
 enum class RacePhase { COUNTDOWN, RACING, FINISHED }
@@ -198,6 +290,9 @@ data class RaceConfig(
     val seed: Long = 42L,
     /** ELIMINATION only: seconds between knockouts of the last-place car. */
     val eliminationIntervalSeconds: Float = 20f,
+    /** Boost pads / nitro pickups / explosive barrels on track (see
+     *  TrackElements.kt). On by default; ui/ can disable for pure laps. */
+    val trackElements: Boolean = true,
 )
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
@@ -228,6 +323,8 @@ data class CarSnapshot(
     val driftScore: Long = 0L,
     /** Current drift combo multiplier, 1..5 (HUD flame/scale cue). */
     val driftCombo: Float = 1f,
+    /** Just hit a boost pad (render flame / HUD cue, ~0.9s window). */
+    val boostPadActive: Boolean = false,
 )
 
 data class CameraSnapshot(
@@ -257,6 +354,9 @@ data class RaceSnapshot(
     val nextEliminationInMs: Long? = null,
     /** Cars still racing (not finished/eliminated); 0 = unset in previews. */
     val aliveCount: Int = 0,
+    /** Boost pads / nitro pickups / barrels for rendering; empty when
+     *  [RaceConfig.trackElements] is off. Positions are constant per race. */
+    val trackElements: List<TrackElementSnapshot> = emptyList(),
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -271,6 +371,12 @@ sealed interface RaceEvent {
     data class CarEliminated(val carId: Int, val positionInRace: Int, val remainingCount: Int) : RaceEvent
     data class Collision(val carId: Int, val impactSpeed: Float, val withWall: Boolean) : RaceEvent
     data object PlayerWrongWay : RaceEvent
+    /** Car crossed a boost pad and got the impulse (sound/flame cue). */
+    data class BoostPadHit(val carId: Int) : RaceEvent
+    /** Car collected a nitro pickup (tank refilled). */
+    data class NitroPickup(val carId: Int) : RaceEvent
+    /** Car touched an explosive barrel; blast already applied. */
+    data class BarrelExploded(val carId: Int, val position: Vec2) : RaceEvent
 }
 
 /**

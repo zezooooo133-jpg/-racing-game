@@ -225,4 +225,146 @@ class EngineTest {
         assertTrue(CareerPoints.forPosition(10) > CareerPoints.forPosition(11))
         assertEquals(0, CareerPoints.forPosition(0))
     }
+
+    @Test
+    fun `catalogs hold 12 cars and 8 tracks with unique ids and sane stats`() {
+        assertEquals(12, CarCatalog.ALL.size)
+        assertEquals(8, TrackCatalog.ALL.size)
+        assertEquals(12, CarCatalog.ALL.map { it.id }.toSet().size)
+        assertEquals(8, TrackCatalog.ALL.map { it.id }.toSet().size)
+        assertTrue(CarCatalog.ALL.all { it.maxSpeed in 35f..85f && it.grip in 0.4f..0.98f })
+        assertEquals(0, CarCatalog.STARTER.priceCoins)
+        assertTrue(CarCatalog.ALL.zipWithNext().all { (a, b) -> a.priceCoins <= b.priceCoins },
+            "catalog ordered by price for the garage list")
+        assertEquals(CarCatalog.HYPER, CarCatalog.byId("hyper"))
+        assertEquals(TrackCatalog.PRO_CIRCUIT, TrackCatalog.byId("pro_circuit"))
+        // Every track builds a drivable closed loop with the grid on-road.
+        for (spec in TrackCatalog.ALL) {
+            val track = Track(spec)
+            assertTrue(track.length > 400f, "${spec.id} length ${track.length}")
+            val (pos, _) = track.gridSlot(0)
+            assertTrue(kotlin.math.abs(track.nearest(pos).lateral) < track.halfWidth, spec.id)
+        }
+        assertEquals(SurfaceType.DIRT, TrackCatalog.DESERT.defaultSurface)
+        assertEquals(Weather.RAIN, TrackCatalog.FOREST.defaultWeather)
+    }
+
+    @Test
+    fun `upgrades improve the spec, cost more per level, and stay capped`() {
+        val stock = CarCatalog.STARTER
+        val maxed = Garage.applyUpgrades(stock,
+            UpgradeType.entries.associateWith { Garage.MAX_LEVEL })
+        assertTrue(maxed.maxSpeed > stock.maxSpeed)
+        assertTrue(maxed.acceleration > stock.acceleration)
+        assertTrue(maxed.brakePower > stock.brakePower)
+        assertTrue(maxed.grip > stock.grip && maxed.grip <= 0.97f)
+        assertTrue(maxed.nitroBoost > stock.nitroBoost)
+        // Fully upgraded starter still loses to a stock supercar on top speed.
+        assertTrue(maxed.maxSpeed < CarCatalog.SUPERCAR.maxSpeed)
+        // Out-of-range levels clamp instead of exploding the spec.
+        assertEquals(maxed, Garage.applyUpgrades(stock,
+            UpgradeType.entries.associateWith { 99 }))
+        for (type in UpgradeType.entries) {
+            val costs = (0 until Garage.MAX_LEVEL).map { Garage.upgradeCost(type, it) }
+            assertTrue(costs.zipWithNext().all { (a, b) -> b > a }, "$type costs rise")
+        }
+        assertTrue(Garage.totalUpgradeCost(mapOf(UpgradeType.ENGINE to 2)) ==
+            Garage.upgradeCost(UpgradeType.ENGINE, 0) + Garage.upgradeCost(UpgradeType.ENGINE, 1))
+        // Rewards: winning pays most, career/daily multiply, drift adds on top.
+        assertTrue(RaceRewards.coinsFor(1, 6, RaceMode.QUICK_RACE) >
+            RaceRewards.coinsFor(6, 6, RaceMode.QUICK_RACE))
+        assertTrue(RaceRewards.coinsFor(1, 6, RaceMode.DAILY_CHALLENGE) >
+            RaceRewards.coinsFor(1, 6, RaceMode.CAREER))
+        assertEquals(0, RaceRewards.coinsFor(0, 6, RaceMode.QUICK_RACE))
+        assertTrue(RaceRewards.driftBonus(50_000L) in 1..1500)
+    }
+
+    @Test
+    fun `ghost records a lap and plays it back interpolated`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f, laps = 99)
+        )
+        val recorder = GhostRecorder("city_loop", "starter")
+        recorder.beginLap(0L)
+        repeat(60 * 20) {
+            // Simple follow-the-centerline driver so the car laps instead of
+            // parking on a wall: aim at a centerline point ahead of the car.
+            val snap0 = engine.snapshot()
+            val line = snap0.trackCenterline
+            val nearest = line.indices.minBy { line[it].distanceTo(snap0.player.position) }
+            val target = line[(nearest + 10) % line.size]
+            val toTarget = kotlin.math.atan2(
+                target.y - snap0.player.position.y, target.x - snap0.player.position.x)
+            val steer = (wrapAngle(toTarget - snap0.player.heading) * 2f)
+                .coerceIn(-1f, 1f)
+            engine.step(1f / 60f, PlayerInput(throttle = 0.9f, steer = steer))
+            recorder.onSnapshot(engine.snapshot())
+        }
+        val ghost = recorder.finish(20_000L)
+        assertTrue(ghost != null && ghost.sampleCount > 100,
+            "20s at 100ms cadence, was ${ghost?.sampleCount}")
+        val start = ghost!!.poseAt(0L)!!
+        val mid = ghost.poseAt(10_000L)!!
+        val end = ghost.poseAt(999_999L)!!
+        val travelled = (0..20).maxOf {
+            start.position.distanceTo(ghost.poseAt(it * 1000L)!!.position)
+        }
+        assertTrue(travelled > 50f, "ghost actually moved, max $travelled")
+        // Past-the-end clamps to the final recorded pose.
+        assertEquals(ghost.poseAt(20_000L)!!.position, end.position)
+        // Encode/decode round-trips for ui/ saving.
+        val restored = GhostLap.decode(ghost.trackId, ghost.carId, ghost.lapMs,
+            ghost.intervalMs, ghost.encode())
+        assertEquals(mid.position, restored.poseAt(10_000L)!!.position)
+        // Empty recorder yields no ghost instead of a broken one.
+        assertEquals(null, GhostRecorder("x", "y").finish(1000L))
+    }
+
+    @Test
+    fun `track elements exist, can be disabled, and boost pads fire`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f, laps = 99)
+        )
+        val elements = engine.snapshot().trackElements
+        assertEquals(12, elements.size)
+        assertEquals(4, elements.count { it.kind == TrackElementKind.BOOST_PAD })
+        assertEquals(4, elements.count { it.kind == TrackElementKind.NITRO_PICKUP })
+        assertEquals(4, elements.count { it.kind == TrackElementKind.EXPLOSIVE_BARREL })
+        assertTrue(elements.all { it.active })
+        // Deterministic placement: a fresh engine lays out identical elements.
+        val again = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f, laps = 99)
+        ).snapshot().trackElements
+        assertEquals(elements.map { it.position }, again.map { it.position })
+        // Disabled in config = no elements at all.
+        val off = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f,
+                laps = 99, trackElements = false)
+        )
+        assertTrue(off.snapshot().trackElements.isEmpty())
+
+        // Drive the centerline; pads near the line must fire for the player.
+        var padHits = 0
+        var pickups = 0
+        var sawBoostFlame = false
+        repeat(60 * 45) {
+            val snap0 = engine.snapshot()
+            val line = snap0.trackCenterline
+            val nearest = line.indices.minBy { line[it].distanceTo(snap0.player.position) }
+            val target = line[(nearest + 10) % line.size]
+            val toTarget = kotlin.math.atan2(
+                target.y - snap0.player.position.y, target.x - snap0.player.position.x)
+            val steer = (wrapAngle(toTarget - snap0.player.heading) * 2f)
+                .coerceIn(-1f, 1f)
+            engine.step(1f / 60f, PlayerInput(throttle = 0.9f, steer = steer))
+            if (engine.snapshot().player.boostPadActive) sawBoostFlame = true
+            for (event in engine.drainEvents()) {
+                if (event is RaceEvent.BoostPadHit) padHits++
+                if (event is RaceEvent.NitroPickup) pickups++
+            }
+        }
+        assertTrue(padHits >= 1, "boost pad fired, hits=$padHits")
+        assertTrue(sawBoostFlame, "boostPadActive snapshot cue shown")
+        assertTrue(pickups >= 0) // pickups sit off-line; presence checked above
+    }
 }

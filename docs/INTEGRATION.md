@@ -87,3 +87,27 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
 `renderScale` والظلال والجسيمات والانعكاسات والـpost effects.
 التفاصيل في `render/README.md`. و`settings.gradle.kts` مشترك:
 إضافة `include(":app")` من ui/ ما تتعارضش مع `include(":engine", ":render")`.
+
+## الكتالوجات والجراج والشبح (إضافات 2026-12-21 ليلًا)
+- `CarCatalog.ALL` بقى ١٢ عربية (فئات `CarClass` وأسعار `priceCoins`،
+  البداية مجانية) و`TrackCatalog.ALL` بقى ٨ مسارات، كل مسار له
+  `defaultSurface`/`defaultWeather`/`recommendedLaps` للاختيار المسبق في ui/.
+  الإضافات كلها بقيم افتراضية و`byId()` للبحث بالمعرف الثابت.
+- `Garage.applyUpgrades(spec, levels)`: ٦ ترقيات × ٥ مستويات
+  (محرك/تيربو/فرامل/إطارات/نيترو/تخفيف وزن) بتعدل `CarSpec` فعلًا،
+  و`Garage.upgradeCost` أسعار متصاعدة، و`RaceRewards` مكافآت عملات
+  حسب المركز والوضع (+ بونص نقاط الدريفت). ui/ يملك المحفظة والحفظ.
+- شبح أفضل لفة: `GhostRecorder` ياخد snapshot اللاعب كل فريم أثناء
+  TIME_TRIAL، و`GhostLap.poseAt(timeMs)` يرجع وضع الشبح مستوفى للرندر،
+  و`encode()/decode()` لحفظه في ui/. التسجيل وضعي (pose) مش مدخلات.
+
+## عناصر المسار (إضافة 2026-12-22)
+- `snap.trackElements`: ١٢ عنصرًا ثابت الموضع لكل مسار (٤ منحدرات سرعة
+  BOOST_PAD، ٤ التقاطات نيترو NITRO_PICKUP، ٤ براميل متفجرة
+  EXPLOSIVE_BARREL) مع `active` لحالة إعادة الظهور؛ الرندر بيرسمها
+  وui/ يعرض الأحداث. تعطيلها من `RaceConfig.trackElements = false`.
+- التأثيرات في المحرك فعلًا: المنحدر دفعة سرعة + نيترو (Cooldown لكل
+  عربية)، الالتقاطة تعبّي النيترو وترجع بعد ٨ث، البرميل انفجار يبطّئ
+  ويزق ويلف العربية ويرجع بعد ١٢ث. أحداث: `BoostPadHit` /
+  `NitroPickup` / `BarrelExploded`، وحقل `car.boostPadActive` لشعلة
+  الرندر. إضافات العقد كلها بقيم افتراضية فلا تكسر ui/.

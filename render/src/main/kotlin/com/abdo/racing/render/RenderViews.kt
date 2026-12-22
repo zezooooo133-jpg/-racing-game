@@ -86,6 +86,55 @@ class RaceRenderView @JvmOverloads constructor(
             c.drawLine(corners[1]!![0], corners[1]!![1], corners[2]!![0], corners[2]!![1], paint)
             paint.style = Paint.Style.FILL
         }
+        // Track elements (boost pads / nitro pickups / barrels), far-to-near
+        val elems = snap.trackElements.filter { it.active }
+            .mapNotNull { el -> project(el.position)?.let { el to it } }
+            .sortedByDescending { it.second[2] }
+        for ((el, p) in elems) {
+            val depth = p[2]
+            val size = (focal * el.radius / depth).coerceIn(2f, w * 0.3f)
+            when (el.kind) {
+                TrackElementKind.BOOST_PAD -> {
+                    // Glowing chevron strip flat on the road.
+                    paint.color = 0xCC22D3EE.toInt()
+                    path.reset()
+                    path.moveTo(p[0] - size, p[1]); path.lineTo(p[0], p[1] - size * 0.55f)
+                    path.lineTo(p[0] + size, p[1]); path.lineTo(p[0], p[1] + size * 0.22f)
+                    path.close(); c.drawPath(path, paint)
+                    paint.color = 0xAAFFFFFF.toInt()
+                    path.reset()
+                    path.moveTo(p[0] - size * 0.55f, p[1]); path.lineTo(p[0], p[1] - size * 0.38f)
+                    path.lineTo(p[0] + size * 0.55f, p[1]); path.lineTo(p[0], p[1] + size * 0.1f)
+                    path.close(); c.drawPath(path, paint)
+                }
+                TrackElementKind.NITRO_PICKUP -> {
+                    // Floating cyan canister with a soft glow ring.
+                    val bob = sin(snap.raceTimeMs / 280f + el.id) * size * 0.12f
+                    paint.color = 0x5533CCFF.toInt()
+                    c.drawOval(RectF(p[0] - size * 0.7f, p[1] - size * 0.18f,
+                        p[0] + size * 0.7f, p[1] + size * 0.18f), paint)
+                    paint.color = 0xFF33CCFF.toInt()
+                    c.drawRoundRect(RectF(p[0] - size * 0.32f, p[1] - size * 1.15f + bob,
+                        p[0] + size * 0.32f, p[1] - size * 0.25f + bob),
+                        size * 0.16f, size * 0.16f, paint)
+                    paint.color = 0xFFFFFFFF.toInt()
+                    c.drawRoundRect(RectF(p[0] - size * 0.32f, p[1] - size * 0.78f + bob,
+                        p[0] + size * 0.32f, p[1] - size * 0.58f + bob),
+                        size * 0.08f, size * 0.08f, paint)
+                }
+                TrackElementKind.EXPLOSIVE_BARREL -> {
+                    paint.color = 0xFFC62F1D.toInt()
+                    c.drawRoundRect(RectF(p[0] - size * 0.55f, p[1] - size * 1.5f,
+                        p[0] + size * 0.55f, p[1]), size * 0.18f, size * 0.18f, paint)
+                    paint.color = 0xFFF2B705.toInt()
+                    c.drawRect(RectF(p[0] - size * 0.55f, p[1] - size * 1.05f,
+                        p[0] + size * 0.55f, p[1] - size * 0.82f), paint)
+                    paint.color = 0xFF7A1A0E.toInt()
+                    c.drawOval(RectF(p[0] - size * 0.55f, p[1] - size * 1.62f,
+                        p[0] + size * 0.55f, p[1] - size * 1.38f), paint)
+                }
+            }
+        }
         // Cars far-to-near as shaded 3D-ish bodies
         val sorted = snap.cars.mapNotNull { car -> project(car.position)?.let { car to it } }
             .sortedByDescending { it.second[2] }
@@ -118,6 +167,12 @@ class RaceRenderView @JvmOverloads constructor(
         if (gs.shadows && gs.maxShadowCasters > 0) {
             paint.color = 0x55000000.toInt()
             c.drawOval(RectF(x - s * 0.55f, y - s * 0.08f, x + s * 0.55f, y + s * 0.10f), paint)
+        }
+        if (car.boostPadActive && gs.particles) {
+            paint.color = 0xCCFF8A2A.toInt()
+            path.reset(); path.moveTo(x - s * 0.24f, y - s * 0.10f)
+            path.lineTo(x + s * 0.24f, y - s * 0.10f); path.lineTo(x, y + s * 0.58f); path.close()
+            c.drawPath(path, paint)
         }
         if (car.nitroActive && gs.particles) {
             paint.color = 0xCC33CCFF.toInt()
