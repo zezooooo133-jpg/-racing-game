@@ -4,18 +4,44 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
+ * Driving personality (roadmap: clean / aggressive / reckless). Shapes
+ * overtaking, corner bravery, nitro eagerness and how often a human-like
+ * mistake (late braking + steering wander for ~1s) happens. Exposed on
+ * [CarSnapshot.aiPersonality] so ui/ can name/badge opponents.
+ */
+enum class AiPersonality(
+    val aggression: Float,
+    /** Multiplier on cornering lateral-accel budget (>1 = brakes later). */
+    val cornerBravery: Float,
+    /** Expected mistakes per second of racing. */
+    val mistakeRate: Float,
+    /** Progress gap (m) behind the player that triggers nitro use. */
+    val nitroGapMeters: Float,
+) {
+    CLEAN(aggression = 0.35f, cornerBravery = 0.95f, mistakeRate = 0.004f, nitroGapMeters = 120f),
+    AGGRESSIVE(aggression = 0.9f, cornerBravery = 1.08f, mistakeRate = 0.012f, nitroGapMeters = 60f),
+    RECKLESS(aggression = 1f, cornerBravery = 1.18f, mistakeRate = 0.03f, nitroGapMeters = 35f),
+}
+
+/**
  * AI opponent: follows a racing line (centerline with a personal lateral
  * offset), brakes for curvature ahead, avoids cars directly in front, and
  * rubber-bands gently toward the player so races stay close but fair.
+ * [personality] drives aggression/mistakes; all randomness comes from the
+ * seeded [random], so a race stays deterministic for a given seed.
  */
 class AiDriver(
     private val skill: Float,          // 0..1
     private val laneOffset: Float,     // meters left/right of centerline
-    private val aggression: Float,     // 0..1 overtaking eagerness
+    val personality: AiPersonality = AiPersonality.CLEAN,
     random: Random,
 ) {
+    private val aggression = personality.aggression
+    private val rng = random
     private val reactionJitter = 0.9f + random.nextFloat() * 0.2f
     private var steerSmooth = 0f
+    private var mistakeLeft = 0f       // seconds of current mistake remaining
+    private var mistakeSteer = 0f      // wander direction during a mistake
 
     fun drive(
         car: CarBody,
@@ -27,6 +53,14 @@ class AiDriver(
         dt: Float,
         gripMultiplier: Float = 1f,
     ): PlayerInput {
+        // Human-like mistake: rare, seeded, ~1s of late braking + wander.
+        // Skilled drivers err less; reckless ones err most (personality rate).
+        if (mistakeLeft > 0f) {
+            mistakeLeft -= dt
+        } else if (rng.nextFloat() < personality.mistakeRate * (1.2f - skill) * dt) {
+            mistakeLeft = 0.7f + rng.nextFloat() * 0.6f
+            mistakeSteer = (if (rng.nextBoolean()) 1f else -1f) * (0.25f + rng.nextFloat() * 0.35f)
+        }
         val speed = abs(car.forwardSpeed)
         // Look ahead further the faster we go.
         val lookAhead = 14f + speed * 1.1f
@@ -48,7 +82,8 @@ class AiDriver(
         val target = linePoint + lineTangent.perp() * targetOffset
         val desiredHeading = (target - car.position).angle()
         val headingError = wrapAngle(desiredHeading - car.heading)
-        val rawSteer = clamp(headingError * 1.9f, -1f, 1f)
+        val rawSteer = clamp(headingError * 1.9f +
+            if (mistakeLeft > 0f) mistakeSteer else 0f, -1f, 1f)
         // Smooth steering so AI doesn't twitch.
         steerSmooth += (rawSteer - steerSmooth) * clamp(dt * 7f, 0f, 1f)
 
@@ -58,7 +93,9 @@ class AiDriver(
         val (_, tangentFar) = track.pointAt(nearest.progress + sampleDist)
         val curvature = abs(wrapAngle(tangentFar.angle() - nearest.tangent.angle()))
         val radius = if (curvature < 0.02f) Float.MAX_VALUE else sampleDist / curvature
-        val cornerSpeed = kotlin.math.sqrt(20f * clamp(gripMultiplier, 0.3f, 1.2f) * radius) // rain/dirt: brake earlier
+        // Personality bravery + mistake late-braking raise the corner target.
+        val bravery = personality.cornerBravery * if (mistakeLeft > 0f) 1.15f else 1f
+        val cornerSpeed = kotlin.math.sqrt(20f * bravery * clamp(gripMultiplier, 0.3f, 1.2f) * radius) // rain/dirt: brake earlier
         val cornerFactor = clamp(cornerSpeed / car.spec.maxSpeed, 0.35f, 1f)
 
         // Rubber-banding: behind the player -> slightly faster, ahead -> ease off.
@@ -75,7 +112,7 @@ class AiDriver(
             speed > targetSpeed + 3f -> { throttle = 0f; brake = clamp((speed - targetSpeed) / 12f, 0.25f, 1f) }
             else -> { throttle = 0.55f; brake = 0f }
         }
-        val nitro = gap > 90f && curvature < 0.12f && car.nitroTank > 0.4f
+        val nitro = gap > personality.nitroGapMeters && curvature < 0.12f && car.nitroTank > 0.4f
         return PlayerInput(steer = steerSmooth, throttle = throttle, brake = brake, nitro = nitro)
     }
 }

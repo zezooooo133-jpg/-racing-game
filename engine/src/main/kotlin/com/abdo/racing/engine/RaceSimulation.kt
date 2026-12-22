@@ -79,6 +79,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         val total = 1 + opponents
         // Player starts mid-grid so there is someone to chase and someone behind.
         val playerSlot = (total / 2).coerceAtLeast(0)
+        // Personalities rotate deterministically from the seed so every
+        // field mixes clean/aggressive/reckless drivers.
+        val personalityRotation = random.nextInt(AiPersonality.entries.size)
+        var opponentIndex = 0
         racers = (0 until total).map { slot ->
             val isPlayer = slot == playerSlot
             val spec = if (isPlayer) config.playerCar
@@ -90,7 +94,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             val ai = if (isPlayer) null else AiDriver(
                 skill = clamp(config.aiSkill + (random.nextFloat() - 0.5f) * 0.18f, 0.05f, 1f),
                 laneOffset = (random.nextFloat() - 0.5f) * track.halfWidth * 0.9f,
-                aggression = random.nextFloat(),
+                personality = AiPersonality.entries[
+                    (personalityRotation + opponentIndex++) % AiPersonality.entries.size],
                 random = random,
             )
             Racer(slot, isPlayer, body, ai).also {
@@ -389,6 +394,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     driftScore = racer.driftScore.toLong(),
                     driftCombo = racer.driftCombo,
                     boostPadActive = raceTimeMs < racer.boostFlameUntilMs,
+                    aiPersonality = racer.ai?.personality,
                 )
             },
             camera = camera.update(player().body, FIXED_DT),

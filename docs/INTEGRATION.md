@@ -111,3 +111,21 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   ويزق ويلف العربية ويرجع بعد ١٢ث. أحداث: `BoostPadHit` /
   `NitroPickup` / `BarrelExploded`، وحقل `car.boostPadActive` لشعلة
   الرندر. إضافات العقد كلها بقيم افتراضية فلا تكسر ui/.
+
+## شخصيات AI والمهنة والتقدم (إضافة 2026-12-22 صباحًا)
+- كل منافس له شخصية `AiPersonality` (CLEAN نظيف / AGGRESSIVE عدواني /
+  RECKLESS متهور) باينة في `car.aiPersonality` (اللاعب null)؛ الشخصية
+  بتأثر فعلًا في التجاوز وجرأة المنعطفات واستخدام النيترو ومعدل أخطاء
+  بشرية حتمية بالبذرة (فرملة متأخرة + انحراف توجيه ~ثانية). الميدان
+  بيخلط الشخصيات الثلاث بالتناوب من البذرة.
+- بطولات المهنة في `Career.kt`: ٤ كؤوس متدرجة (مبتدئين/شوارع/طرق
+  وعرة/أبطال) بتغطي المسارات الثمانية، كل جولة إعداد CAREER جاهز من
+  `Career.configFor(cup, progress, playerCar)`، وفتح المستوى التالي
+  بعد إكمال السابق (`Career.isUnlocked`)، و`CareerProgress.applyResult`
+  بيجمع النقاط/الفوز/المنصات. ui/ يعرض ويحفظ، والمكافأة في
+  `cupRewardCoins`.
+- تقدم اللاعب في `Profile.kt`: `PlayerStats` (سباقات/فوز/منصات/دريفت/
+  عملات/XP) مع `applyRace` و`encode()/decode()` للحفظ، ومستويات
+  `Progression` (XP لكل مركز ووضع، مستوى لحد ٥٠، نسبة تقدم للشريط)،
+  و١٤ إنجازًا في `Achievements` — `newlyEarned(stats, unlockedIds)`
+  يرجع الجديد بس عشان ui/ يدفع مكافأته مرة واحدة ويحفظ معرفاته.

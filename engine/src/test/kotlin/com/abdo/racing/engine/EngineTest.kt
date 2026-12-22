@@ -367,4 +367,72 @@ class EngineTest {
         assertTrue(sawBoostFlame, "boostPadActive snapshot cue shown")
         assertTrue(pickups >= 0) // pickups sit off-line; presence checked above
     }
+
+    @Test
+    fun `ai field mixes personalities deterministically`() {
+        fun personalities(seed: Long) = RaceEngine.create(
+            RaceConfig(opponentCount = 6, countdownSeconds = 0f, seed = seed)
+        ).snapshot().cars.map { it.aiPersonality }
+        val field = personalities(11L)
+        assertEquals(null, field.first { it == null }) // player has none
+        val ai = field.filterNotNull()
+        assertEquals(6, ai.size)
+        assertEquals(AiPersonality.entries.toSet(), ai.toSet(),
+            "clean+aggressive+reckless all present")
+        assertEquals(field, personalities(11L), "same seed, same field")
+        // Reckless really is braver/more error-prone than clean.
+        assertTrue(AiPersonality.RECKLESS.cornerBravery > AiPersonality.CLEAN.cornerBravery)
+        assertTrue(AiPersonality.RECKLESS.mistakeRate > AiPersonality.CLEAN.mistakeRate)
+        assertTrue(AiPersonality.RECKLESS.nitroGapMeters < AiPersonality.CLEAN.nitroGapMeters)
+    }
+
+    @Test
+    fun `career cups unlock in tiers and produce career configs`() {
+        assertEquals(4, Career.ALL.size)
+        // Every catalog track is used somewhere in the career.
+        val usedTracks = Career.ALL.flatMap { it.rounds }.map { it.trackId }.toSet()
+        assertEquals(TrackCatalog.ALL.map { it.id }.toSet(), usedTracks)
+        assertTrue(Career.isUnlocked(Career.ROOKIE_CUP, emptySet()))
+        assertTrue(!Career.isUnlocked(Career.STREET_CUP, emptySet()))
+        assertTrue(Career.isUnlocked(Career.STREET_CUP, setOf("rookie_cup")))
+        assertTrue(!Career.isUnlocked(Career.CHAMPIONS_CUP, setOf("rookie_cup")))
+
+        var progress = CareerProgress(Career.ROOKIE_CUP.id)
+        val first = Career.configFor(Career.ROOKIE_CUP, progress, CarCatalog.STARTER)
+        assertEquals(RaceMode.CAREER, first!!.mode)
+        assertEquals("city_loop", first.track.id)
+        progress = progress.applyResult(1).applyResult(2).applyResult(1)
+        assertEquals(25 + 18 + 25, progress.points)
+        assertEquals(2, progress.wins)
+        assertEquals(3, progress.podiums)
+        assertTrue(Career.isFinished(Career.ROOKIE_CUP, progress))
+        assertEquals(null, Career.configFor(Career.ROOKIE_CUP, progress, CarCatalog.STARTER))
+        // Difficulty really ramps across tiers.
+        assertTrue(Career.CHAMPIONS_CUP.rounds.last().aiSkill >
+            Career.ROOKIE_CUP.rounds.first().aiSkill)
+    }
+
+    @Test
+    fun `player stats progression achievements and save round trip`() {
+        var stats = PlayerStats()
+        stats = stats.applyRace(1, RaceMode.CAREER, driftScore = 5000)
+        stats = stats.applyRace(3, RaceMode.DAILY_CHALLENGE)
+        assertEquals(2, stats.races); assertEquals(1, stats.wins)
+        assertEquals(2, stats.podiums); assertEquals(1, stats.dailyChallengesPlayed)
+        assertTrue(stats.xp > 0)
+        assertEquals(stats, PlayerStats.decode(stats.encode()))
+        assertEquals(null, PlayerStats.decode("garbage"))
+        assertEquals(null, PlayerStats.decode("v9|1|2|3|4|5|6|7|8"))
+
+        val earned = Achievements.newlyEarned(stats, emptySet()).map { it.id }
+        assertTrue("first_race" in earned && "first_win" in earned)
+        assertTrue(Achievements.newlyEarned(stats, earned.toSet()).isEmpty(),
+            "already-unlocked achievements are not re-paid")
+
+        assertEquals(1, Progression.levelForXp(0))
+        assertTrue(Progression.levelForXp(Progression.xpForLevel(10)) >= 10)
+        assertTrue(Progression.levelProgress(0) == 0f)
+        assertTrue(Progression.xpFor(1, RaceMode.QUICK_RACE) >
+            Progression.xpFor(6, RaceMode.QUICK_RACE))
+    }
 }

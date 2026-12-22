@@ -325,6 +325,8 @@ data class CarSnapshot(
     val driftCombo: Float = 1f,
     /** Just hit a boost pad (render flame / HUD cue, ~0.9s window). */
     val boostPadActive: Boolean = false,
+    /** AI driving personality (null for the player); ui/ badges opponents. */
+    val aiPersonality: AiPersonality? = null,
 )
 
 data class CameraSnapshot(
