@@ -141,3 +141,18 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   حتمية بمقاييس مختلفة (سباقات/فوز/منصات/دريفت/تحديات يومية)، نفس
   الأسبوع = نفس التحديات لكل اللاعبين من غير سيرفر، و
   `valueFor(metric, weekDelta)` + `progress()/isComplete()` للعرض.
+
+## الحفظ الموحّد والتخصيص والمكافأة اليومية (إضافة 2026-12-22)
+- ui/ يحفظ `SaveGame.encode()` في ملف/DataStore واحد ويسترجع بـ
+  `SaveGame.decode(text)`؛ لو رجع null (ملف تالف/إصدار أحدث) يحتفظ
+  بالملف القديم نسخة احتياطية وما يمسحش تقدم اللاعب.
+- الشراء كله من المحرك: `buyCar` / `buyUpgrade` / `buyCustom` /
+  `equipCustom` / `selectCar` ترجع SaveGame جديد أو null (عملات ما
+  تكفيش/مملوك/آخر مستوى)، و`effectiveSpec(carId)` هو الـ CarSpec
+  اللي يتبني بيه السباق بعد الترقيات. التخصيص من `CustomCatalog`
+  (PAINT/WHEELS/SPOILER/DECAL/NEON، ألوان ARGB للدهان والنيون)
+  والرندر يقرأ `garage[carId].equippedOption(slot)`.
+- `recordBestLap(trackId, lapMs)` يسجل بس لو أسرع من المحفوظ،
+  و`claimDailyReward(epochDay)` مكافأة يومية بسلسلة لحد ٧ أيام
+  (null لو اتاخدت النهاردة). تسوية السباق: ui/ يضيف totalCoins
+  لـ save.coins ويحدّث stats/unlockedAchievementIds من Settlement.

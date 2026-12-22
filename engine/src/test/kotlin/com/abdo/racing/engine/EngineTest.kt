@@ -472,4 +472,56 @@ class EngineTest {
             assertEquals(v >= c.target, c.isComplete(v))
         }
     }
+
+    @Test
+    fun `save purchases never overdraw and customization equips`() {
+        var save = SaveGame(coins = 5000)
+        assertEquals(null, save.buyCar("hyper"), "cannot afford hyper")
+        assertEquals(null, save.selectCar("sport"), "not owned yet")
+        save = save.buyCar("sport")!!
+        assertEquals(1000L, save.coins); assertEquals("sport", save.selectedCarId)
+        assertEquals(null, save.buyCar("sport"), "already owned")
+        save = save.buyUpgrade("sport", UpgradeType.ENGINE)!!
+        assertTrue(save.effectiveSpec("sport")!!.maxSpeed > CarCatalog.SPORT.maxSpeed)
+        assertEquals(null, SaveGame(coins = 0).buyUpgrade("starter", UpgradeType.TURBO))
+        save = save.copy(coins = 5000).buyCustom("paint_gold")!!
+        save = save.equipCustom("sport", "paint_gold")!!
+        assertEquals("paint_gold",
+            save.garage["sport"]!!.equippedOption(CustomSlot.PAINT).id)
+        assertEquals(null, save.equipCustom("sport", "neon_cyan"), "not bought")
+    }
+
+    @Test
+    fun `save round trips and rejects garbage`() {
+        var save = SaveGame(coins = 9000).buyCar("drift")!!
+            .buyUpgrade("drift", UpgradeType.TIRES)!!
+            .copy(stats = PlayerStats(races = 3, wins = 1),
+                unlockedAchievementIds = setOf("first_race", "first_win"),
+                careerProgress = mapOf("rookie_cup" to
+                    CareerProgress("rookie_cup", 1, 25, 1, 1)),
+                completedChampionshipIds = setOf("rookie_cup"),
+                quality = RenderQuality.MEDIUM)
+        save = save.recordBestLap("city_loop", 61_000)!!
+        assertEquals(null, save.recordBestLap("city_loop", 62_000), "slower lap ignored")
+        assertEquals(save, SaveGame.decode(save.encode()))
+        assertEquals(null, SaveGame.decode("garbage"))
+        assertEquals(null, SaveGame.decode(save.encode().replace("save1", "save9")))
+    }
+
+    @Test
+    fun `daily reward streak grows caps and resets`() {
+        var save = SaveGame()
+        save = save.claimDailyReward(100)!!
+        assertEquals(200L, save.coins); assertEquals(1, save.dailyStreak)
+        assertEquals(null, save.claimDailyReward(100), "same day twice")
+        assertEquals(null, save.claimDailyReward(99), "clock backwards")
+        save = save.claimDailyReward(101)!!
+        assertEquals(200L + 300L, save.coins); assertEquals(2, save.dailyStreak)
+        save = save.claimDailyReward(105)!!
+        assertEquals(1, save.dailyStreak, "missed days reset streak")
+        var capped = SaveGame(lastDailyClaimDay = 10, dailyStreak = 7)
+        capped = capped.claimDailyReward(11)!!
+        assertEquals(7, capped.dailyStreak)
+        assertEquals(SaveGame.dailyRewardCoins(7).toLong(), capped.coins)
+    }
 }

@@ -1,0 +1,227 @@
+package com.abdo.racing.engine
+
+/**
+ * Unified local save + garage customization + daily reward. Pure Kotlin,
+ * no JSON dependency: ui/ stores [SaveGame.encode] output in one file /
+ * DataStore key and restores with [SaveGame.decode]; a malformed or
+ * future-version string decodes to null so ui/ can keep the old file as a
+ * backup instead of wiping progress. Ids are stable save keys.
+ *
+ * Every purchase returns the updated save or null (not enough coins /
+ * already owned / max level) and never lets the wallet go negative, so
+ * screens cannot invent their own economy rules.
+ */
+
+/** Cosmetic slots from the roadmap; render/ reads the chosen ids. */
+enum class CustomSlot { PAINT, WHEELS, SPOILER, DECAL, NEON }
+
+data class CustomOption(
+    val id: String,
+    val slot: CustomSlot,
+    val displayName: String,
+    /** ARGB color for PAINT/NEON; 0 for shape-only options. */
+    val argb: Long = 0L,
+    val priceCoins: Int = 0,
+)
+
+object CustomCatalog {
+    val ALL: List<CustomOption> = listOf(
+        CustomOption("paint_red", CustomSlot.PAINT, "أحمر ناري", 0xFFD32F2F),
+        CustomOption("paint_blue", CustomSlot.PAINT, "أزرق ليلي", 0xFF1565C0, 300),
+        CustomOption("paint_gold", CustomSlot.PAINT, "ذهبي ملكي", 0xFFFFB300, 1200),
+        CustomOption("paint_black", CustomSlot.PAINT, "أسود مطفي", 0xFF212121, 600),
+        CustomOption("paint_green", CustomSlot.PAINT, "أخضر زمردي", 0xFF00897B, 600),
+        CustomOption("paint_purple", CustomSlot.PAINT, "بنفسجي نيون", 0xFF8E24AA, 900),
+        CustomOption("wheels_stock", CustomSlot.WHEELS, "جنوط أساسية"),
+        CustomOption("wheels_sport", CustomSlot.WHEELS, "جنوط رياضية", priceCoins = 800),
+        CustomOption("wheels_chrome", CustomSlot.WHEELS, "جنوط كروم", priceCoins = 2000),
+        CustomOption("spoiler_none", CustomSlot.SPOILER, "بدون سبويلر"),
+        CustomOption("spoiler_gt", CustomSlot.SPOILER, "سبويلر GT", priceCoins = 1000),
+        CustomOption("spoiler_carbon", CustomSlot.SPOILER, "سبويلر كربون", priceCoins = 2500),
+        CustomOption("decal_none", CustomSlot.DECAL, "بدون ملصقات"),
+        CustomOption("decal_stripes", CustomSlot.DECAL, "خطوط سباق", priceCoins = 500),
+        CustomOption("decal_flames", CustomSlot.DECAL, "لهب", priceCoins = 900),
+        CustomOption("neon_off", CustomSlot.NEON, "بدون نيون"),
+        CustomOption("neon_cyan", CustomSlot.NEON, "نيون سماوي", 0xFF00E5FF, 700),
+        CustomOption("neon_magenta", CustomSlot.NEON, "نيون وردي", 0xFFFF00E5, 700),
+    )
+    fun byId(id: String): CustomOption? = ALL.firstOrNull { it.id == id }
+    fun forSlot(slot: CustomSlot): List<CustomOption> = ALL.filter { it.slot == slot }
+    /** Free default equipped on a fresh car, per slot. */
+    fun defaultFor(slot: CustomSlot): CustomOption =
+        ALL.first { it.slot == slot && it.priceCoins == 0 }
+}
+
+/** Per-car garage state: upgrade levels + equipped cosmetics (option ids). */
+data class CarGarageState(
+    val upgrades: Map<UpgradeType, Int> = emptyMap(),
+    val equipped: Map<CustomSlot, String> = emptyMap(),
+) {
+    fun equippedOption(slot: CustomSlot): CustomOption =
+        equipped[slot]?.let { CustomCatalog.byId(it) } ?: CustomCatalog.defaultFor(slot)
+}
+
+data class SaveGame(
+    val coins: Long = 0L,
+    val ownedCarIds: Set<String> = setOf(CarCatalog.STARTER.id),
+    val selectedCarId: String = CarCatalog.STARTER.id,
+    val garage: Map<String, CarGarageState> = emptyMap(),
+    /** Cosmetic option ids bought once, equippable on any owned car. */
+    val ownedCustomIds: Set<String> =
+        CustomCatalog.ALL.filter { it.priceCoins == 0 }.map { it.id }.toSet(),
+    val stats: PlayerStats = PlayerStats(),
+    val unlockedAchievementIds: Set<String> = emptySet(),
+    val careerProgress: Map<String, CareerProgress> = emptyMap(),
+    val completedChampionshipIds: Set<String> = emptySet(),
+    /** Best lap per track id, ms (TIME_TRIAL / HUD records). */
+    val bestLapMsByTrack: Map<String, Long> = emptyMap(),
+    /** Epoch day of last daily-reward claim; -1 = never. */
+    val lastDailyClaimDay: Long = -1L,
+    val dailyStreak: Int = 0,
+    val quality: RenderQuality = RenderQuality.AUTO,
+) {
+    /** Spec the race actually simulates for [carId] (base + its upgrades). */
+    fun effectiveSpec(carId: String): CarSpec? {
+        val base = CarCatalog.byId(carId) ?: return null
+        return Garage.applyUpgrades(base, garage[carId]?.upgrades ?: emptyMap())
+    }
+
+    fun buyCar(carId: String): SaveGame? {
+        val car = CarCatalog.byId(carId) ?: return null
+        if (carId in ownedCarIds || coins < car.priceCoins) return null
+        return copy(coins = coins - car.priceCoins,
+            ownedCarIds = ownedCarIds + carId, selectedCarId = carId)
+    }
+
+    /** Only owned cars can be selected; null keeps the current selection. */
+    fun selectCar(carId: String): SaveGame? =
+        if (carId in ownedCarIds) copy(selectedCarId = carId) else null
+
+    fun buyUpgrade(carId: String, type: UpgradeType): SaveGame? {
+        if (carId !in ownedCarIds) return null
+        val state = garage[carId] ?: CarGarageState()
+        val level = (state.upgrades[type] ?: 0).coerceIn(0, Garage.MAX_LEVEL)
+        if (level >= Garage.MAX_LEVEL) return null
+        val cost = Garage.upgradeCost(type, level)
+        if (coins < cost) return null
+        return copy(coins = coins - cost, garage = garage + (carId to
+            state.copy(upgrades = state.upgrades + (type to level + 1))))
+    }
+
+    fun buyCustom(optionId: String): SaveGame? {
+        val option = CustomCatalog.byId(optionId) ?: return null
+        if (optionId in ownedCustomIds || coins < option.priceCoins) return null
+        return copy(coins = coins - option.priceCoins,
+            ownedCustomIds = ownedCustomIds + optionId)
+    }
+
+    fun equipCustom(carId: String, optionId: String): SaveGame? {
+        val option = CustomCatalog.byId(optionId) ?: return null
+        if (carId !in ownedCarIds || optionId !in ownedCustomIds) return null
+        val state = garage[carId] ?: CarGarageState()
+        return copy(garage = garage + (carId to
+            state.copy(equipped = state.equipped + (option.slot to optionId))))
+    }
+
+    /** Record a lap; returns save only when it beats the stored best. */
+    fun recordBestLap(trackId: String, lapMs: Long): SaveGame? {
+        if (lapMs <= 0 || TrackCatalog.byId(trackId) == null) return null
+        val best = bestLapMsByTrack[trackId]
+        if (best != null && lapMs >= best) return null
+        return copy(bestLapMsByTrack = bestLapMsByTrack + (trackId to lapMs))
+    }
+
+    /**
+     * Daily reward for epoch [day]: null if already claimed today (or the
+     * clock went backwards). Consecutive days grow the streak (cap 7);
+     * a missed day resets it. Returns updated save to its new coin total.
+     */
+    fun claimDailyReward(day: Long): SaveGame? {
+        if (day <= lastDailyClaimDay) return null
+        val streak = if (day == lastDailyClaimDay + 1) (dailyStreak + 1).coerceAtMost(7) else 1
+        return copy(coins = coins + dailyRewardCoins(streak),
+            lastDailyClaimDay = day, dailyStreak = streak)
+    }
+
+    fun encode(): String {
+        fun set(s: Set<String>) = s.sorted().joinToString(",")
+        val garageText = garage.entries.sortedBy { it.key }.joinToString(";") { (car, st) ->
+            val up = UpgradeType.entries.joinToString(",") { (st.upgrades[it] ?: 0).toString() }
+            val eq = CustomSlot.entries.joinToString(",") { st.equipped[it] ?: "-" }
+            "$car:$up:$eq"
+        }
+        val careerText = careerProgress.entries.sortedBy { it.key }.joinToString(";") { (_, p) ->
+            "${p.championshipId},${p.nextRound},${p.points},${p.wins},${p.podiums}"
+        }
+        val lapsText = bestLapMsByTrack.entries.sortedBy { it.key }
+            .joinToString(";") { "${it.key},${it.value}" }
+        return listOf(
+            "save1", coins, set(ownedCarIds), selectedCarId, garageText,
+            set(ownedCustomIds), stats.encode(), set(unlockedAchievementIds),
+            careerText, set(completedChampionshipIds), lapsText,
+            lastDailyClaimDay, dailyStreak, quality.name,
+        ).joinToString("\n")
+    }
+
+    companion object {
+        fun dailyRewardCoins(streak: Int): Int =
+            200 + 100 * (streak.coerceIn(1, 7) - 1)
+
+        /** Null on malformed/unknown input; unknown ids inside are dropped. */
+        fun decode(text: String): SaveGame? {
+            val lines = text.split("\n")
+            if (lines.size != 14 || lines[0] != "save1") return null
+            val coins = lines[1].toLongOrNull()?.takeIf { it >= 0 } ?: return null
+            fun idSet(s: String, valid: (String) -> Boolean): Set<String> =
+                if (s.isEmpty()) emptySet() else s.split(",").filter(valid).toSet()
+            val owned = idSet(lines[2]) { CarCatalog.byId(it) != null }
+                .ifEmpty { setOf(CarCatalog.STARTER.id) }
+            val selected = lines[3].takeIf { it in owned } ?: owned.first()
+            val garage = mutableMapOf<String, CarGarageState>()
+            if (lines[4].isNotEmpty()) for (entry in lines[4].split(";")) {
+                val p = entry.split(":"); if (p.size != 3 || p[0] !in owned) continue
+                val ups = p[1].split(",").map { it.toIntOrNull() ?: return null }
+                if (ups.size != UpgradeType.entries.size) return null
+                val eqs = p[2].split(","); if (eqs.size != CustomSlot.entries.size) return null
+                garage[p[0]] = CarGarageState(
+                    upgrades = UpgradeType.entries.zip(ups)
+                        .filter { it.second > 0 }
+                        .associate { it.first to it.second.coerceAtMost(Garage.MAX_LEVEL) },
+                    equipped = CustomSlot.entries.zip(eqs)
+                        .filter { it.second != "-" && CustomCatalog.byId(it.second)?.slot == it.first }
+                        .toMap(),
+                )
+            }
+            val stats = PlayerStats.decode(lines[6]) ?: return null
+            val career = mutableMapOf<String, CareerProgress>()
+            if (lines[8].isNotEmpty()) for (entry in lines[8].split(";")) {
+                val p = entry.split(","); if (p.size != 5) return null
+                if (Career.byId(p[0]) == null) continue
+                val nums = p.drop(1).map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
+                career[p[0]] = CareerProgress(p[0], nums[0], nums[1], nums[2], nums[3])
+            }
+            val laps = mutableMapOf<String, Long>()
+            if (lines[10].isNotEmpty()) for (entry in lines[10].split(";")) {
+                val p = entry.split(","); if (p.size != 2) return null
+                val ms = p[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+                if (TrackCatalog.byId(p[0]) != null) laps[p[0]] = ms
+            }
+            val lastDay = lines[11].toLongOrNull() ?: return null
+            val streak = lines[12].toIntOrNull()?.takeIf { it in 0..7 } ?: return null
+            val quality = RenderQuality.entries.firstOrNull { it.name == lines[13] }
+                ?: return null
+            return SaveGame(
+                coins = coins, ownedCarIds = owned, selectedCarId = selected,
+                garage = garage,
+                ownedCustomIds = idSet(lines[5]) { CustomCatalog.byId(it) != null } +
+                    CustomCatalog.ALL.filter { it.priceCoins == 0 }.map { it.id },
+                stats = stats,
+                unlockedAchievementIds = idSet(lines[7]) { Achievements.byId(it) != null },
+                careerProgress = career,
+                completedChampionshipIds = idSet(lines[9]) { Career.byId(it) != null },
+                bestLapMsByTrack = laps, lastDailyClaimDay = lastDay,
+                dailyStreak = streak, quality = quality,
+            )
+        }
+    }
+}
