@@ -12,6 +12,11 @@ class CarBody(val spec: CarSpec) {
     var nitroActive: Boolean = false
     var drifting: Boolean = false
     var offTrack: Boolean = false
+    /** Smoothed slipstream strength 0..1, set by the simulation from the
+     *  car ahead before each step; physics turns it into less drag. */
+    var slipstream01: Float = 0f
+    var engineRpm01: Float = 0f
+    var gear: Int = 1
 
     val forward: Vec2 get() = Vec2.fromAngle(heading)
     val forwardSpeed: Float get() = velocity.dot(forward)
@@ -50,7 +55,12 @@ object CarPhysics {
         car.nitroActive = input.nitro && car.nitroTank > 0.01f && vF > 1f
         if (car.nitroActive) car.nitroTank = (car.nitroTank - NITRO_DRAIN_PER_SEC * dt).coerceAtLeast(0f)
         val boost = if (car.nitroActive) spec.nitroBoost else 1f
-        val topSpeed = spec.maxSpeed * boost * (if (car.offTrack) 0.45f else 1f) /
+        // Slipstream: tucked behind another car the air drag drops and
+        // the effective top speed rises a little, so a tow can set up a
+        // pass. Capped small (+6%) so it never replaces nitro.
+        val slip = clamp(car.slipstream01, 0f, 1f)
+        val topSpeed = spec.maxSpeed * boost * (1f + 0.06f * slip) *
+            (if (car.offTrack) 0.45f else 1f) /
             (1f + (dragMultiplier - 1f).coerceAtLeast(0f) * 0.18f)
 
         // Engine / brake / reverse.
@@ -71,7 +81,8 @@ object CarPhysics {
         }
 
         // Rolling + aero drag, much heavier off track.
-        val drag = (if (car.offTrack) 0.9f else 0.12f) * dragMultiplier.coerceAtLeast(0.5f)
+        val drag = (if (car.offTrack) 0.9f else 0.12f * (1f - 0.55f * slip)) *
+            dragMultiplier.coerceAtLeast(0.5f)
         vF -= vF * drag * dt
         if (throttle == 0f && brake == 0f) {
             // Engine braking toward standstill without sign flip.
@@ -113,6 +124,21 @@ object CarPhysics {
         } else if (speedAbs > 5f) {
             car.nitroTank = (car.nitroTank + NITRO_REFILL_DRIVE * dt).coerceAtMost(1f)
         }
+
+        // Drivetrain cue for engine audio / HUD: 6 gears spread over the
+        // car's top speed, revs sweep idle->redline inside each gear and
+        // flare a little on throttle (launch / wheelspin feel).
+        car.gear = when {
+            vF < -0.5f -> 0
+            else -> (1 + (clamp(vF / spec.maxSpeed, 0f, 0.999f) * 6).toInt())
+                .coerceIn(1, 6)
+        }
+        val gearSpan = spec.maxSpeed / 6f
+        val inGear = if (car.gear == 0) clamp(abs(vF) / MAX_REVERSE_SPEED, 0f, 1f)
+            else clamp((vF - (car.gear - 1) * gearSpan) / gearSpan, 0f, 1f)
+        car.engineRpm01 = clamp(
+            0.14f + inGear * 0.78f + throttle * 0.08f +
+                (if (car.nitroActive) 0.04f else 0f), 0f, 1f)
 
         val newFwd = car.forward
         car.velocity = newFwd * vF + newFwd.perp() * vL

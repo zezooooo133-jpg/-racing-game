@@ -104,6 +104,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         p.body.nitroActive = false
         p.body.drifting = false
         p.body.offTrack = false
+        p.body.slipstream01 = 0f
         p.wrongWay = false
         p.wrongWayWarned = false
         p.nearest = track.nearest(point)
@@ -203,6 +204,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         val playerTotal = player().totalProgress
         val bodies = racers.map { it.body }
 
+        updateSlipstream(dt)
         for (racer in racers) {
             val input = when {
                 racer.finished || racer.eliminated ->
@@ -251,6 +253,42 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         camera.update(player().body, dt)
         if (phase == RacePhase.RACING && (player().finished || player().eliminated)) {
             phase = RacePhase.FINISHED
+        }
+    }
+
+    /**
+     * Slipstream: a car tucked 4..28m behind another, roughly aligned
+     * and at speed, gets a smoothed tow strength (strongest close and
+     * centered, fading with distance/lateral offset). Solo modes and
+     * finished/eliminated cars neither give nor take a tow. The value
+     * feeds CarPhysics (drag cut + small top-speed gain) and the
+     * snapshot HUD cue; smoothing stops it flickering in traffic.
+     */
+    private fun updateSlipstream(dt: Float) {
+        for (racer in racers) {
+            var target = 0f
+            val body = racer.body
+            if (!racer.finished && !racer.eliminated && !body.offTrack &&
+                body.forwardSpeed > 15f
+            ) {
+                for (other in racers) {
+                    if (other === racer || other.finished || other.eliminated) continue
+                    val rel = other.body.position - body.position
+                    val ahead = rel.dot(body.forward)
+                    if (ahead < 4f || ahead > 28f) continue
+                    val lateral = abs(rel.dot(body.forward.perp()))
+                    if (lateral > 2.4f) continue
+                    if (body.forward.dot(other.body.forward) < 0.7f) continue
+                    val distFade = 1f - (ahead - 4f) / 24f
+                    val latFade = 1f - lateral / 2.4f
+                    target = maxOf(target, clamp(
+                        (0.35f + 0.65f * distFade) * (0.4f + 0.6f * latFade),
+                        0f, 1f))
+                }
+            }
+            val rate = if (target > body.slipstream01) 2.5f else 1.2f
+            body.slipstream01 += clamp(target - body.slipstream01,
+                -rate * dt, rate * dt)
         }
     }
 
@@ -516,6 +554,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     lastSectorMs = racer.lastSectorMs,
                     bestSectorMs = racer.bestSectorMs.toList(),
                     lastSectorDeltaMs = racer.lastSectorDeltaMs,
+                    slipstream01 = racer.body.slipstream01,
+                    engineRpm01 = racer.body.engineRpm01,
+                    gear = racer.body.gear,
                 )
             },
             camera = camera.current(),

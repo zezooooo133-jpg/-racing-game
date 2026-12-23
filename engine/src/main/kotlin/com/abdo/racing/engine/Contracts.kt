@@ -385,6 +385,14 @@ data class CarSnapshot(
     /** Last split vs the previous best for that sector, ms
      *  (negative = improved; null = first time through). */
     val lastSectorDeltaMs: Long? = null,
+    /** Slipstream strength 0..1 from the car ahead (HUD wind cue; the
+     *  physics already applied the drag cut / top-speed gain). */
+    val slipstream01: Float = 0f,
+    /** Engine revs 0..1 (idle..redline) for ui/ engine audio pitch and
+     *  the HUD rev bar; derived from speed, gear and throttle. */
+    val engineRpm01: Float = 0f,
+    /** Current gear 1..6 (0 = reverse); HUD/audio cue only. */
+    val gear: Int = 1,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */

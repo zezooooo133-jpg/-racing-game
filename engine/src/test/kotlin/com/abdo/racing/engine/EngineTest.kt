@@ -739,4 +739,40 @@ class EngineTest {
         assertEquals(CameraMode.HOOD, engine.cameraMode(),
             "camera preference survives restart")
     }
+
+    @Test
+    fun `slipstream tow and drivetrain cues`() {
+        // Physics: same car, same input, tow beats no tow at speed.
+        fun run(slip: Float): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = Vec2(40f, 0f); car.slipstream01 = slip
+            repeat(240) { CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f) }
+            return car.forwardSpeed
+        }
+        assertTrue(run(1f) > run(0f) + 0.5f, "tow adds speed: ${run(1f)} vs ${run(0f)}")
+        // Drivetrain: gears climb with speed, revs stay in range, reverse = 0.
+        val car = CarBody(CarCatalog.SPORT)
+        CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f)
+        assertEquals(1, car.gear); assertTrue(car.engineRpm01 in 0f..1f)
+        car.velocity = Vec2(CarCatalog.SPORT.maxSpeed * 0.95f, 0f)
+        CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f)
+        assertEquals(6, car.gear); assertTrue(car.engineRpm01 > 0.7f)
+        car.velocity = Vec2(-6f, 0f)
+        CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f)
+        assertEquals(0, car.gear)
+        // Simulation: in a field race somebody picks up a tow behind traffic,
+        // and snapshot cues are always sane.
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                opponentCount = 7, countdownSeconds = 0f, laps = 99))
+        var sawTow = false
+        repeat(60 * 60) {
+            engine.step(1f / 60f, PlayerInput(throttle = 1f))
+            val snap = engine.snapshot()
+            if (snap.cars.any { it.slipstream01 > 0.2f }) sawTow = true
+            assertTrue(snap.cars.all { it.slipstream01 in 0f..1f &&
+                it.engineRpm01 in 0f..1f && it.gear in 0..6 })
+        }
+        assertTrue(sawTow, "a car in traffic gets a slipstream tow")
+    }
 }

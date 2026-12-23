@@ -300,6 +300,23 @@ class RaceRenderView @JvmOverloads constructor(
             }
             paint.style = Paint.Style.FILL
         }
+        // Slipstream wind streaks converging past the player while in a
+        // tow (cheap lines, medium tier too: it is gameplay feedback).
+        if (player != null && player.slipstream01 > 0.15f) {
+            val s01 = player.slipstream01
+            paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND
+            for (i in 0 until 14) {
+                val side = if (i % 2 == 0) -1f else 1f
+                val lane = 0.10f + (i / 2) * 0.045f
+                val flow = ((snap.raceTimeMs / 7 + i * 137) % 1000) / 1000f
+                val y = h * (0.30f + flow * 0.55f)
+                val x = w / 2 + side * w * lane * (0.6f + flow)
+                paint.color = ((s01 * (1f - flow) * 150).toInt() shl 24) or 0xCFEFFF
+                paint.strokeWidth = 2.5f
+                c.drawLine(x, y, x + side * w * 0.02f, y + h * 0.07f * s01, paint)
+            }
+            paint.style = Paint.Style.FILL
+        }
         if (snap?.player?.wrongWay == true) {
             // Pulsing red edge warning while driving against the track.
             val pulse = 0.55f + 0.45f * sin(snap.raceTimeMs / 160f)
