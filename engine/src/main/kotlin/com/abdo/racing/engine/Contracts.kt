@@ -332,6 +332,12 @@ data class RaceConfig(
     /** Mean seconds between dynamic-weather flips (seeded jitter
      *  ±35% around it, minimum 15s). Ignored unless dynamicWeather. */
     val weatherChangeSeconds: Float = 75f,
+    /** Record the player's inputs for an exact deterministic replay
+     *  (see Replay.kt; ui/ fetches it with [RaceEngine.replay]).
+     *  On by default so every race can offer "watch replay"; while
+     *  recording, inputs are quantized to 1% steps before physics so
+     *  the recording is exactly what was simulated. */
+    val recordReplay: Boolean = true,
 )
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
@@ -548,6 +554,10 @@ interface RaceEngine {
     fun cameraMode(): CameraMode = CameraMode.CHASE
     /** CHASE -> CHASE_FAR -> HOOD -> CHASE; returns the new mode. */
     fun cycleCameraMode(): CameraMode = CameraMode.CHASE
+    /** The race so far as a replayable recording (null when
+     *  [RaceConfig.recordReplay] is off). Safe to call mid-race or
+     *  after the finish; restart starts a fresh recording. */
+    fun replay(): RaceReplay? = null
 
     companion object {
         fun create(config: RaceConfig): RaceEngine = RaceSimulation(config)

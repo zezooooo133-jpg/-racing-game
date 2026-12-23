@@ -76,6 +76,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private var wetness01 = if (config.weather == Weather.RAIN) 1f else 0f
     private var nextWeatherChangeAtMs = Long.MAX_VALUE
     private var weatherRandom = Random(config.seed)
+    // Replay recording: one packed quantized input per fixed step.
+    private val recordedSteps = mutableListOf<Int>()
+    private var pendingResetRecord = false
 
     init { reset() }
 
@@ -118,8 +121,15 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         p.wrongWayWarned = false
         p.nearest = track.nearest(point)
         camera.reset(p.body)
+        pendingResetRecord = true // replay applies it before the next step
         events += RaceEvent.PlayerResetToTrack
     }
+
+    override fun replay(): RaceReplay? =
+        if (config.recordReplay)
+            RaceReplay.fromConfig(config, recordedSteps.toList(),
+                trailingReset = pendingResetRecord)
+        else null
 
     /** Grade each car's held revs at the green light and arm its launch
      *  window. Sweet zone 0.62..0.82 = PERFECT (+35% accel, 1.2s), the
@@ -248,6 +258,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         wetness01 = if (config.weather == Weather.RAIN) 1f else 0f
         weatherRandom = Random(config.seed * 31L + 7919L)
         scheduleWeatherChange(0L)
+        recordedSteps.clear()
+        pendingResetRecord = false
         events.clear()
         camera.reset(player().body)
     }
@@ -255,10 +267,18 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private fun player(): Racer = racers.first { it.isPlayer }
 
     override fun step(frameDtSeconds: Float, playerInput: PlayerInput) {
-        if (paused) return
+        if (paused) return // paused wall-clock time is not recorded
+        // While recording, physics sees the quantized input so the
+        // replay stream is exactly what was simulated (see Replay.kt).
+        val input = if (config.recordReplay) playerInput.quantized()
+            else playerInput
         accumulator += frameDtSeconds.coerceIn(0f, MAX_FRAME_DT)
         while (accumulator >= FIXED_DT) {
-            fixedStep(FIXED_DT, playerInput)
+            if (config.recordReplay) {
+                recordedSteps += packReplayStep(input, pendingResetRecord)
+                pendingResetRecord = false
+            }
+            fixedStep(FIXED_DT, input)
             accumulator -= FIXED_DT
         }
     }

@@ -888,4 +888,77 @@ class EngineTest {
         assertEquals(Weather.CLEAR, restarted.weather)
         assertEquals(0f, restarted.wetness01, 0.001f)
     }
+
+    @Test
+    fun `replay records inputs and playback reproduces the race exactly`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                playerCar = CarCatalog.SPORT, opponentCount = 3, laps = 99,
+                countdownSeconds = 1f, seed = 99L,
+                dynamicWeather = true, weatherChangeSeconds = 15f))
+        // Varied analog inputs (quantized while recording), a pause
+        // (not recorded) and a reset-to-track (recorded as a flag).
+        for (frame in 0 until 60 * 40) {
+            if (frame == 60 * 20) {
+                engine.setPaused(true)
+                repeat(30) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+                engine.setPaused(false)
+                engine.resetPlayerToTrack()
+            }
+            val steer = when ((frame / 90) % 4) {
+                0 -> 0.333f; 1 -> -0.271f; 2 -> 0.05f; else -> -0.618f
+            }
+            engine.step(1f / 60f, PlayerInput(
+                steer = steer,
+                throttle = if (frame % 300 < 240) 0.987f else 0.25f,
+                brake = if (frame % 300 in 240..259) 0.8f else 0f,
+                nitro = frame % 300 in 60..119,
+                handbrake = frame % 300 in 200..219,
+            ))
+        }
+        val live = engine.snapshot()
+        val replay = engine.replay()!!
+        assertTrue(replay != null && replay.steps.size > 60 * 40,
+            "every fixed step recorded: ${replay?.steps?.size}")
+        assertTrue(replay.durationMs in 40_000L..42_000L,
+            "duration incl countdown, pause excluded: ${replay.durationMs}")
+        // Encode/decode round-trips and compresses (RLE).
+        val encoded = replay.encode()
+        assertTrue(encoded.length < replay.steps.size * 2,
+            "RLE keeps it small: ${encoded.length} chars")
+        val decoded = RaceReplay.decode(encoded)
+        assertEquals(replay, decoded)
+        // Playback lands on the identical state, every car.
+        val player = RaceReplayPlayer(decoded!!)
+        var guard = 0
+        while (!player.isFinished && guard++ < 60 * 60) {
+            player.step(1f / 60f)
+        }
+        assertTrue(player.isFinished)
+        assertEquals(1f, player.progress01, 0.001f)
+        val played = player.snapshot()
+        assertEquals(live.raceTimeMs, played.raceTimeMs)
+        assertEquals(live.weather, played.weather)
+        for ((a, b) in live.cars.zip(played.cars)) {
+            assertEquals(a.position, b.position, "car ${a.id} position")
+            assertEquals(a.heading, b.heading, 0.0001f, "car ${a.id} heading")
+            assertEquals(a.lap, b.lap, "car ${a.id} lap")
+            assertEquals(a.positionInRace, b.positionInRace, "car ${a.id} rank")
+        }
+        // Corrupt / future files decode to null, never crash.
+        assertEquals(null, RaceReplay.decode("garbage"))
+        assertEquals(null, RaceReplay.decode(
+            encoded.replaceFirst("RACING-REPLAY 1", "RACING-REPLAY 99")))
+        assertEquals(null, RaceReplay.decode(encoded.dropLast(40)))
+        // Opting out records nothing; restart starts a fresh recording.
+        val off = RaceEngine.create(RaceConfig(recordReplay = false,
+            countdownSeconds = 0f))
+        repeat(60) { off.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertEquals(null, off.replay())
+        engine.restart()
+        repeat(60) { engine.step(1f / 60f, PlayerInput(throttle = 0.7f)) }
+        val fresh = engine.replay()!!
+        assertTrue(fresh.steps.size in 100..140,
+            "restart cleared the old recording: ${fresh.steps.size}")
+    }
 }
