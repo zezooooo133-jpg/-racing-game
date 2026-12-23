@@ -961,4 +961,151 @@ class EngineTest {
         assertTrue(fresh.steps.size in 100..140,
             "restart cleared the old recording: ${fresh.steps.size}")
     }
+
+    @Test
+    fun `obb side by side at realistic spacing does not collide`() {
+        // Catalog body sizes are plausible and ordered: compact hatch
+        // smallest, muscle/classic longest and widest.
+        assertTrue(CarCatalog.HATCH.lengthMeters < CarCatalog.STARTER.lengthMeters)
+        assertTrue(CarCatalog.MUSCLE.lengthMeters > CarCatalog.SPORT.lengthMeters)
+        assertTrue(CarCatalog.CLASSIC.widthMeters > CarCatalog.HATCH.widthMeters)
+        assertTrue(CarCatalog.ALL.all {
+            it.lengthMeters in 3.5f..5.5f && it.widthMeters in 1.7f..2.2f
+        })
+        // Two 1.9m-wide cars 2.0m apart laterally, doors 10cm apart,
+        // same speed: no touch, no push, no hit. (Radius circles also
+        // missed this; the point is the box does not invent a hit.)
+        val a = CarBody(CarCatalog.DRIFT)
+        val b = CarBody(CarCatalog.DRIFT)
+        a.position = Vec2(0f, 0f); b.position = Vec2(0f, 2.0f)
+        a.velocity = Vec2(20f, 0f); b.velocity = Vec2(20f, 0f)
+        val hits = Collision.resolveCars(listOf(a, b))
+        assertTrue(hits.isEmpty(), "2.0m lateral spacing must not collide")
+        assertEquals(Vec2(0f, 0f), a.position)
+        assertEquals(Vec2(0f, 2.0f), b.position)
+        // 15cm closer the doors really overlap: split to full width.
+        b.position = Vec2(0f, 1.85f)
+        Collision.resolveCars(listOf(a, b))
+        assertTrue(b.position.y - a.position.y >= 1.9f,
+            "overlapping doors separate to width, was ${b.position.y - a.position.y}")
+    }
+
+    @Test
+    fun `obb nose to tail collides inside one car length`() {
+        // 4.4m cars with centers 4.0m apart: bumpers overlap by 0.4m.
+        // Old radius circles (2.2m reach) let this pass through.
+        val a = CarBody(CarCatalog.DRIFT)
+        val b = CarBody(CarCatalog.DRIFT)
+        a.position = Vec2(0f, 0f); b.position = Vec2(4.0f, 0f)
+        a.velocity = Vec2(20f, 0f); b.velocity = Vec2(10f, 0f)
+        val hits = Collision.resolveCars(listOf(a, b))
+        assertTrue(hits.size == 1 && hits[0].impactSpeed > 3f,
+            "closing nose-to-tail reports a hit: $hits")
+        assertTrue(b.position.x - a.position.x >= 4.4f,
+            "separated to one car length, was ${b.position.x - a.position.x}")
+        assertTrue(b.velocity.x > a.velocity.x,
+            "impulse leaves them separating: ${a.velocity} vs ${b.velocity}")
+        // A real gap (centers beyond one length) is not a collision.
+        a.position = Vec2(0f, 0f); b.position = Vec2(4.5f, 0f)
+        a.velocity = Vec2(20f, 0f); b.velocity = Vec2(10f, 0f)
+        assertTrue(Collision.resolveCars(listOf(a, b)).isEmpty())
+        assertEquals(Vec2(0f, 0f), a.position)
+        assertEquals(Vec2(4.5f, 0f), b.position)
+    }
+
+    @Test
+    fun `obb angled car presents its real footprint`() {
+        // Car b spun 90 degrees (drift/accident) beside a: its length
+        // now spans laterally, reaching to y=0.8 while a's door is at
+        // y=0.95. Centers are 3.0m apart — circles never touched.
+        val a = CarBody(CarCatalog.DRIFT)
+        val b = CarBody(CarCatalog.DRIFT)
+        a.position = Vec2(0f, 0f)
+        b.position = Vec2(0f, 3.0f)
+        b.heading = (Math.PI / 2).toFloat()
+        a.velocity = Vec2(15f, 0f); b.velocity = Vec2(15f, 0f)
+        Collision.resolveCars(listOf(a, b))
+        assertTrue(b.position.y - a.position.y >= 0.95f + 2.2f - 0.001f,
+            "spun car pushed out by its length, gap ${b.position.y - a.position.y}")
+        // 45-degree drift beside a: diagonal footprint overlaps too.
+        val c = CarBody(CarCatalog.DRIFT)
+        val d = CarBody(CarCatalog.DRIFT)
+        c.position = Vec2(0f, 0f); d.position = Vec2(0f, 2.4f)
+        d.heading = (Math.PI / 4).toFloat()
+        c.velocity = Vec2(15f, 0f); d.velocity = Vec2(15f, 0f)
+        Collision.resolveCars(listOf(c, d))
+        assertTrue(d.position.distanceTo(c.position) > 2.4f,
+            "45-degree car separated, dist ${d.position.distanceTo(c.position)}")
+        // Coincident centers (spawn/reset overlap) resolve without
+        // NaN and separate along the narrow axis.
+        val e = CarBody(CarCatalog.DRIFT)
+        val f = CarBody(CarCatalog.DRIFT)
+        e.position = Vec2(5f, 5f); f.position = Vec2(5f, 5f)
+        Collision.resolveCars(listOf(e, f))
+        val dist = e.position.distanceTo(f.position)
+        assertTrue(dist >= 1.9f && dist < 2.0f,
+            "coincident cars separate by width, was $dist")
+    }
+
+    @Test
+    fun `obb impulse separates closing cars and respects hit threshold`() {
+        // Side swipe: b closing laterally at 5 m/s into a's door.
+        val a = CarBody(CarCatalog.DRIFT)
+        val b = CarBody(CarCatalog.DRIFT)
+        a.position = Vec2(0f, 0f); b.position = Vec2(0f, 1.8f)
+        a.velocity = Vec2(15f, 0f); b.velocity = Vec2(15f, -5f)
+        val hits = Collision.resolveCars(listOf(a, b))
+        assertTrue(hits.size == 1, "5 m/s closing is a reported hit")
+        assertTrue(b.velocity.y - a.velocity.y > 0f,
+            "relative lateral velocity reversed: ${a.velocity} vs ${b.velocity}")
+        // Gentle touch below the 3 m/s threshold: pushed apart, no hit
+        // event (sound/haptics stay quiet), still separating after.
+        a.position = Vec2(0f, 0f); b.position = Vec2(0f, 1.85f)
+        a.velocity = Vec2(15f, 0f); b.velocity = Vec2(15f, -1f)
+        assertTrue(Collision.resolveCars(listOf(a, b)).isEmpty(),
+            "gentle touch reports no hit")
+        assertTrue(b.velocity.y - a.velocity.y > 0f)
+        assertTrue(b.position.y - a.position.y >= 1.9f)
+    }
+
+    @Test
+    fun `obb grid has no overlap and full race stays deterministic`() {
+        // Even the longest/widest catalog car fits every grid slot on
+        // every track: resolving a full 12-car grid moves nobody.
+        for (spec in TrackCatalog.ALL) {
+            val track = Track(spec)
+            val cars = (0 until 12).map { slot ->
+                CarBody(CarCatalog.CLASSIC).also {
+                    val (pos, heading) = track.gridSlot(slot)
+                    it.position = pos; it.heading = heading
+                }
+            }
+            val before = cars.map { it.position }
+            Collision.resolveCars(cars)
+            assertEquals(before, cars.map { it.position },
+                "grid overlap on ${spec.id}")
+        }
+        // Full field, 45s: identical rerun (determinism with OBB) and
+        // the AI field keeps racing — nobody pinned/stuck by boxes.
+        fun run(): RaceSnapshot {
+            val engine = RaceEngine.create(
+                RaceConfig(track = TrackCatalog.OVAL,
+                    playerCar = CarCatalog.MUSCLE, opponentCount = 5,
+                    laps = 99, countdownSeconds = 1f, seed = 123L))
+            repeat(60 * 45) {
+                engine.step(1f / 60f, PlayerInput(throttle = 1f, steer = 0.15f))
+            }
+            return engine.snapshot()
+        }
+        val first = run(); val second = run()
+        assertEquals(first.cars.map { it.position }, second.cars.map { it.position })
+        assertEquals(first.cars.map { it.heading }, second.cars.map { it.heading })
+        // AI field specifically: the scripted player holds a fixed
+        // steer into the wall, so only opponents prove boxes do not
+        // pin the field.
+        assertTrue(first.cars.filter { !it.isPlayer }
+            .all { it.forwardSpeed > 10f },
+            "AI field still racing: ${first.cars.map { it.forwardSpeed }}")
+        assertEquals((1..6).toSet(), first.cars.map { it.positionInRace }.toSet())
+    }
 }

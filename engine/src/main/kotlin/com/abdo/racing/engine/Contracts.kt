@@ -40,7 +40,8 @@ data class CarSpec(
     val steerRate: Float,
     /** Lateral grip 0..1; lower = driftier. */
     val grip: Float,
-    /** Collision radius, meters. */
+    /** Wall/track-element collision radius, meters. Car-car uses the
+     *  oriented lengthMeters x widthMeters box instead. */
     val radius: Float = 1.1f,
     /** Nitro boost multiplier on acceleration/top speed. */
     val nitroBoost: Float = 1.45f,
@@ -48,6 +49,14 @@ data class CarSpec(
     val carClass: CarClass = CarClass.SPORT,
     /** Unlock price in coins (0 = owned from the start). ui/ owns the wallet. */
     val priceCoins: Int = 0,
+    /** Body length nose-to-tail, meters. Car-car collision is an oriented
+     *  box of lengthMeters x widthMeters aligned to the heading, so a
+     *  drifting car presents its real footprint; render/ sizes the model
+     *  and ui/ garage previews from the same numbers. Additive with
+     *  defaults so old ui/ constructions keep compiling. */
+    val lengthMeters: Float = 4.4f,
+    /** Body width side-to-side, meters (see [lengthMeters]). */
+    val widthMeters: Float = 1.9f,
 )
 
 /** Garage classes from the roadmap; ui/ groups/filters the catalog by these. */
@@ -56,40 +65,40 @@ enum class CarClass { STARTER, SPORT, DRIFT, MUSCLE, CLASSIC, RALLY, SUPERCAR, H
 object CarCatalog {
     val STARTER = CarSpec("starter", "البداية", maxSpeed = 42f, acceleration = 14f,
         brakePower = 26f, steerRate = 2.6f, grip = 0.86f,
-        carClass = CarClass.STARTER, priceCoins = 0)
+        carClass = CarClass.STARTER, priceCoins = 0, lengthMeters = 4.3f, widthMeters = 1.85f)
     val HATCH = CarSpec("hatch", "هاتشباك المدينة", maxSpeed = 45f, acceleration = 15.5f,
         brakePower = 28f, steerRate = 3.0f, grip = 0.88f, radius = 1.0f,
-        carClass = CarClass.STARTER, priceCoins = 800)
+        carClass = CarClass.STARTER, priceCoins = 800, lengthMeters = 3.9f, widthMeters = 1.8f)
     val SEDAN = CarSpec("sedan", "سيدان عائلية", maxSpeed = 48f, acceleration = 16f,
         brakePower = 29f, steerRate = 2.7f, grip = 0.87f, radius = 1.15f,
-        carClass = CarClass.STARTER, priceCoins = 1500)
+        carClass = CarClass.STARTER, priceCoins = 1500, lengthMeters = 4.7f, widthMeters = 1.88f)
     val SPORT = CarSpec("sport", "رياضية", maxSpeed = 55f, acceleration = 19f,
         brakePower = 32f, steerRate = 2.9f, grip = 0.82f,
-        carClass = CarClass.SPORT, priceCoins = 4000)
+        carClass = CarClass.SPORT, priceCoins = 4000, lengthMeters = 4.45f, widthMeters = 1.92f)
     val DRIFT = CarSpec("drift", "دريفت", maxSpeed = 50f, acceleration = 18f,
         brakePower = 30f, steerRate = 3.3f, grip = 0.62f,
-        carClass = CarClass.DRIFT, priceCoins = 4500)
+        carClass = CarClass.DRIFT, priceCoins = 4500, lengthMeters = 4.4f, widthMeters = 1.9f)
     val MUSCLE = CarSpec("muscle", "عضلات أمريكية", maxSpeed = 58f, acceleration = 22f,
         brakePower = 28f, steerRate = 2.4f, grip = 0.72f, radius = 1.2f, nitroBoost = 1.55f,
-        carClass = CarClass.MUSCLE, priceCoins = 7000)
+        carClass = CarClass.MUSCLE, priceCoins = 7000, lengthMeters = 5.0f, widthMeters = 2.0f)
     val CLASSIC = CarSpec("classic", "كلاسيك السبعينات", maxSpeed = 52f, acceleration = 17f,
         brakePower = 26f, steerRate = 2.8f, grip = 0.76f,
-        carClass = CarClass.CLASSIC, priceCoins = 9000)
+        carClass = CarClass.CLASSIC, priceCoins = 9000, lengthMeters = 5.1f, widthMeters = 2.02f)
     val RALLY = CarSpec("rally", "رالي ترابي", maxSpeed = 53f, acceleration = 20f,
         brakePower = 34f, steerRate = 3.2f, grip = 0.8f,
-        carClass = CarClass.RALLY, priceCoins = 11000)
+        carClass = CarClass.RALLY, priceCoins = 11000, lengthMeters = 4.3f, widthMeters = 1.92f)
     val GT = CarSpec("gt", "جي تي للمسافات", maxSpeed = 62f, acceleration = 21f,
         brakePower = 36f, steerRate = 2.8f, grip = 0.88f, nitroBoost = 1.5f,
-        carClass = CarClass.SPORT, priceCoins = 16000)
+        carClass = CarClass.SPORT, priceCoins = 16000, lengthMeters = 4.7f, widthMeters = 1.95f)
     val SUPERCAR = CarSpec("supercar", "خارقة", maxSpeed = 68f, acceleration = 25f,
         brakePower = 40f, steerRate = 3.0f, grip = 0.9f, nitroBoost = 1.6f,
-        carClass = CarClass.SUPERCAR, priceCoins = 30000)
+        carClass = CarClass.SUPERCAR, priceCoins = 30000, lengthMeters = 4.6f, widthMeters = 2.0f)
     val HYPER = CarSpec("hyper", "هايبر المستقبل", maxSpeed = 76f, acceleration = 29f,
         brakePower = 45f, steerRate = 3.1f, grip = 0.92f, nitroBoost = 1.7f,
-        carClass = CarClass.HYPER, priceCoins = 60000)
+        carClass = CarClass.HYPER, priceCoins = 60000, lengthMeters = 4.7f, widthMeters = 2.05f)
     val DRIFT_PRO = CarSpec("drift_pro", "دريفت المحترفين", maxSpeed = 57f, acceleration = 21f,
         brakePower = 33f, steerRate = 3.5f, grip = 0.58f, nitroBoost = 1.5f,
-        carClass = CarClass.DRIFT, priceCoins = 20000)
+        carClass = CarClass.DRIFT, priceCoins = 20000, lengthMeters = 4.45f, widthMeters = 1.95f)
     /** All 12 garage cars, cheapest first; ids are stable save-game keys. */
     val ALL = listOf(STARTER, HATCH, SEDAN, SPORT, DRIFT, MUSCLE, CLASSIC,
         RALLY, GT, DRIFT_PRO, SUPERCAR, HYPER)

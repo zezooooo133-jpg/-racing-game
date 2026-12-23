@@ -121,7 +121,8 @@ data class RaceReplay(
         val c = playerCar
         out.appendLine(
             "car=${c.id},${c.maxSpeed},${c.acceleration},${c.brakePower}," +
-                "${c.steerRate},${c.grip},${c.radius},${c.nitroBoost}")
+                "${c.steerRate},${c.grip},${c.radius},${c.nitroBoost}," +
+                "${c.lengthMeters},${c.widthMeters}")
         val t = track
         out.appendLine(
             "track=${t.id},${t.roadHalfWidth},${t.defaultSurface}," +
@@ -195,7 +196,10 @@ data class RaceReplay(
                     fields[key] ?: throw IllegalArgumentException(key)
 
                 val carParts = req("car").split(",")
-                if (carParts.size != 8) return null
+                // 8 parts = pre-OBB recording (catalog/default body
+                // size); 10 adds lengthMeters,widthMeters so playback
+                // collides with the exact box the live race used.
+                if (carParts.size != 8 && carParts.size != 10) return null
                 val catalogCar = CarCatalog.byId(carParts[0])
                 val car = CarSpec(
                     id = carParts[0],
@@ -209,6 +213,10 @@ data class RaceReplay(
                     nitroBoost = carParts[7].toFloat(),
                     carClass = catalogCar?.carClass ?: CarClass.SPORT,
                     priceCoins = catalogCar?.priceCoins ?: 0,
+                    lengthMeters = if (carParts.size == 10) carParts[8].toFloat()
+                        else catalogCar?.lengthMeters ?: 4.4f,
+                    widthMeters = if (carParts.size == 10) carParts[9].toFloat()
+                        else catalogCar?.widthMeters ?: 1.9f,
                 )
                 val trackParts = req("track").split(",")
                 if (trackParts.size != 6) return null
