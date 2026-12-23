@@ -376,6 +376,15 @@ data class CarSnapshot(
     val gapToAheadSeconds: Float? = null,
     /** Meters of race progress to the car directly behind (null = last). */
     val gapToBehindMeters: Float? = null,
+    /** Timing sector the car is in now, 1..3 (HUD S1/S2/S3). */
+    val currentSector: Int = 1,
+    /** Last completed timing-sector time, ms (null before the first split). */
+    val lastSectorMs: Long? = null,
+    /** Best time per timing sector, 3 entries (null = not set yet). */
+    val bestSectorMs: List<Long?> = emptyList(),
+    /** Last split vs the previous best for that sector, ms
+     *  (negative = improved; null = first time through). */
+    val lastSectorDeltaMs: Long? = null,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */
@@ -394,11 +403,16 @@ data class StandingEntry(
     val driftScore: Long = 0L,
 )
 
+/** Camera view ui/ cycles with one button; engine owns the framing. */
+enum class CameraMode { CHASE, CHASE_FAR, HOOD }
+
 data class CameraSnapshot(
     val position: Vec2,
     val heading: Float,
     /** Suggested zoom: renderer multiplies its base scale by this (speed widens view). */
     val zoom: Float,
+    /** Active view; renderer hides the player car body in HOOD. */
+    val mode: CameraMode = CameraMode.CHASE,
 )
 
 /** Everything the renderer/HUD needs for one frame. Produced after each engine step. */
@@ -441,6 +455,10 @@ sealed interface RaceEvent {
     data class CountdownTick(val secondsLeft: Int) : RaceEvent
     data object GreenLight : RaceEvent
     data class LapCompleted(val carId: Int, val lap: Int, val lapMs: Long, val isBest: Boolean) : RaceEvent
+    /** Timing-sector split (sector 1..3); [deltaVsBestMs] negative = faster
+     *  than that car's previous best for the sector (null = first time). */
+    data class SectorCompleted(val carId: Int, val sector: Int, val sectorMs: Long,
+        val deltaVsBestMs: Long? = null, val isBestSector: Boolean = false) : RaceEvent
     data class CarFinished(val carId: Int, val positionInRace: Int, val totalMs: Long) : RaceEvent
     /** ELIMINATION knockout; [remainingCount] cars are still alive after it. */
     data class CarEliminated(val carId: Int, val positionInRace: Int, val remainingCount: Int) : RaceEvent
@@ -481,6 +499,11 @@ interface RaceEngine {
      *  forward; countdown, timers and elimination all freeze with the race. */
     fun setPaused(paused: Boolean) {}
     fun isPaused(): Boolean = false
+    /** Switch camera view (ui/ camera button); persists across restart. */
+    fun setCameraMode(mode: CameraMode) {}
+    fun cameraMode(): CameraMode = CameraMode.CHASE
+    /** CHASE -> CHASE_FAR -> HOOD -> CHASE; returns the new mode. */
+    fun cycleCameraMode(): CameraMode = CameraMode.CHASE
 
     companion object {
         fun create(config: RaceConfig): RaceEngine = RaceSimulation(config)

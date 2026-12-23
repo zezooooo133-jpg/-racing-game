@@ -685,4 +685,58 @@ class EngineTest {
         assertEquals(snap.player.id,
             snap.standings.first { it.isPlayer }.carId)
     }
+
+    @Test
+    fun `timing sectors split the lap and track bests`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                opponentCount = 3, countdownSeconds = 0f, laps = 99)
+        )
+        val splits = mutableListOf<RaceEvent.SectorCompleted>()
+        repeat(60 * 100) {
+            engine.step(1f / 60f, PlayerInput(throttle = 0.7f))
+            splits += engine.drainEvents().filterIsInstance<RaceEvent.SectorCompleted>()
+        }
+        assertTrue(splits.isNotEmpty(), "sector splits fire")
+        assertTrue(splits.all { it.sector in 1..3 && it.sectorMs > 1_000L })
+        // Some car completed a full S1 -> S2 -> S3 sequence in order.
+        val byCar = splits.groupBy { it.carId }
+        assertTrue(byCar.values.any { carSplits ->
+            carSplits.map { it.sector }.windowed(3).any { it == listOf(1, 2, 3) }
+        }, "a car runs S1,S2,S3 in order: ${byCar.mapValues { v -> v.value.map { it.sector } }}")
+        // First time through a sector has no delta; later splits compare.
+        assertTrue(splits.any { it.deltaVsBestMs == null && it.isBestSector })
+        val snap = engine.snapshot()
+        assertTrue(snap.cars.all { it.currentSector in 1..3 })
+        assertTrue(snap.cars.any { car ->
+            car.bestSectorMs.size == 3 && car.bestSectorMs.all { it != null } &&
+                (car.lastSectorMs ?: 0L) > 1_000L
+        }, "best sectors recorded for a car that lapped")
+    }
+
+    @Test
+    fun `camera modes cycle and hood sits on the car`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                countdownSeconds = 0f)
+        )
+        fun settleDistance(): Float {
+            repeat(60 * 3) { engine.step(1f / 60f, PlayerInput(throttle = 0.6f)) }
+            val snap = engine.snapshot()
+            return snap.camera.position.distanceTo(snap.player.position)
+        }
+        assertEquals(CameraMode.CHASE, engine.cameraMode())
+        val chase = settleDistance()
+        assertEquals(CameraMode.CHASE_FAR, engine.cycleCameraMode())
+        val far = settleDistance()
+        assertTrue(far > chase + 2f, "far chase pulls back: $far vs $chase")
+        assertEquals(CameraMode.HOOD, engine.cycleCameraMode())
+        val hood = settleDistance()
+        assertTrue(hood < 4f, "hood camera sits on the car, was $hood")
+        assertEquals(CameraMode.HOOD, engine.snapshot().camera.mode)
+        assertEquals(CameraMode.CHASE, engine.cycleCameraMode())
+        engine.setCameraMode(CameraMode.HOOD); engine.restart()
+        assertEquals(CameraMode.HOOD, engine.cameraMode(),
+            "camera preference survives restart")
+    }
 }

@@ -44,6 +44,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var lastBoostPadMs = Long.MIN_VALUE / 2
         var boostFlameUntilMs = 0L
         var damage = 0f // visual only, 0..1
+        // Timing sectors S1/S2/S3: thirds of lap progress from the start
+        // line (lapBaseProgress), independent of the 8 validation sectors.
+        var timingSector = 1
+        var sectorStartMs = 0L
+        var lapBaseProgress = 0f
+        var lastSectorMs: Long? = null
+        var lastSectorDeltaMs: Long? = null
+        val bestSectorMs = arrayOfNulls<Long>(3)
     }
 
     private val track = Track(config.track)
@@ -70,6 +78,17 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     }
 
     override fun isPaused(): Boolean = paused
+
+    override fun setCameraMode(mode: CameraMode) { camera.mode = mode }
+    override fun cameraMode(): CameraMode = camera.mode
+    override fun cycleCameraMode(): CameraMode {
+        camera.mode = when (camera.mode) {
+            CameraMode.CHASE -> CameraMode.CHASE_FAR
+            CameraMode.CHASE_FAR -> CameraMode.HOOD
+            CameraMode.HOOD -> CameraMode.CHASE
+        }
+        return camera.mode
+    }
 
     override fun resetPlayerToTrack() {
         val p = player()
@@ -174,6 +193,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     racers.forEach { it.lapStartMs = 0L }
                     events += RaceEvent.GreenLight
                 }
+                camera.update(player().body, dt)
                 return // cars held on the grid
             }
             RacePhase.RACING, RacePhase.FINISHED -> Unit
@@ -228,6 +248,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false, position = mid)
         }
 
+        camera.update(player().body, dt)
         if (phase == RacePhase.RACING && (player().finished || player().eliminated)) {
             phase = RacePhase.FINISHED
         }
@@ -255,6 +276,17 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
         if (racer.finished || racer.eliminated) return
 
+        // Timing splits at 1/3 and 2/3 of lap progress; S3 closes with
+        // the lap in completeLap. Progress-based, so a reset-to-track
+        // (same progress) can neither gain nor lose a split.
+        while (racer.timingSector in 1..2 &&
+            racer.totalProgress >= racer.lapBaseProgress +
+                track.length * racer.timingSector / 3f
+        ) {
+            completeTimingSector(racer, racer.timingSector)
+            racer.timingSector += 1
+        }
+
         // Sector validation prevents shortcut laps.
         val sector = track.sectorOf(nearest.progress)
         if (sector == racer.nextSector) {
@@ -266,7 +298,25 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
     }
 
+    /** Record one S1/S2/S3 split: best per sector, delta vs previous best. */
+    private fun completeTimingSector(racer: Racer, sector: Int) {
+        val sectorMs = raceTimeMs - racer.sectorStartMs
+        racer.sectorStartMs = raceTimeMs
+        if (sectorMs <= 1_000L) return // grid shuffle / degenerate, not a split
+        val previousBest = racer.bestSectorMs[sector - 1]
+        val delta = previousBest?.let { sectorMs - it }
+        val isBest = previousBest == null || sectorMs < previousBest
+        if (isBest) racer.bestSectorMs[sector - 1] = sectorMs
+        racer.lastSectorMs = sectorMs
+        racer.lastSectorDeltaMs = delta
+        events += RaceEvent.SectorCompleted(
+            racer.id, sector, sectorMs, delta, isBest)
+    }
+
     private fun completeLap(racer: Racer) {
+        if (racer.timingSector == 3) completeTimingSector(racer, 3)
+        racer.timingSector = 1
+        racer.lapBaseProgress += track.length
         val lapMs = raceTimeMs - racer.lapStartMs
         racer.lapStartMs = raceTimeMs
         if (racer.lap >= 1 && lapMs > 5_000L) {
@@ -462,9 +512,13 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                         },
                     gapToBehindMeters = ordered.getOrNull(ranks.getValue(racer.id))
                         ?.let { (racer.totalProgress - it.totalProgress).coerceAtLeast(0f) },
+                    currentSector = racer.timingSector,
+                    lastSectorMs = racer.lastSectorMs,
+                    bestSectorMs = racer.bestSectorMs.toList(),
+                    lastSectorDeltaMs = racer.lastSectorDeltaMs,
                 )
             },
-            camera = camera.update(player().body, FIXED_DT),
+            camera = camera.current(),
             trackCenterline = track.centerline,
             roadHalfWidth = track.halfWidth,
             totalLaps = config.laps,

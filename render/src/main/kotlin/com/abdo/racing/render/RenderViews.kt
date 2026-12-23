@@ -252,8 +252,10 @@ class RaceRenderView @JvmOverloads constructor(
                 }
             }
         }
-        // Cars far-to-near as shaded 3D-ish bodies
-        val sorted = snap.cars.mapNotNull { car -> project(car.position)?.let { car to it } }
+        // Cars far-to-near as shaded 3D-ish bodies (HOOD hides own body)
+        val sorted = snap.cars
+            .filter { !(snap.camera.mode == CameraMode.HOOD && it.isPlayer) }
+            .mapNotNull { car -> project(car.position)?.let { car to it } }
             .sortedByDescending { it.second[2] }
         for ((car, p) in sorted) {
             val depth = p[2]; val size = (focal * 1.9f / depth).coerceIn(4f, w * 0.45f)
@@ -304,6 +306,17 @@ class RaceRenderView @JvmOverloads constructor(
             paint.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.72f,
                 0, ((0x88 * pulse).toInt() shl 24) or 0xCC1100, Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, paint); paint.shader = null
+        }
+        if (snap.camera.mode == CameraMode.HOOD) {
+            // Simple hood + dash silhouette so HOOD reads as on-car.
+            paint.color = 0xE612161C.toInt()
+            path.reset()
+            path.moveTo(w * 0.18f, h); path.lineTo(w * 0.34f, h * 0.86f)
+            path.lineTo(w * 0.66f, h * 0.86f); path.lineTo(w * 0.82f, h)
+            path.close(); c.drawPath(path, paint)
+            paint.color = 0x33FFFFFF.toInt()
+            c.drawRoundRect(RectF(w * 0.36f, h * 0.875f, w * 0.64f, h * 0.90f),
+                8f, 8f, paint)
         }
         drawMinimap(c, w, h, snap)
         if (snap.paused) { // frozen race under ui/ pause menu
