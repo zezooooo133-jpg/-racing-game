@@ -225,3 +225,17 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
 - `car.startQuality` و`car.launching` في الـsnapshot، وحدث
   `RaceEvent.RaceStart(carId, quality)` مرة لكل عربية — ui/ يعمل
   بانر «انطلاقة مثالية!» للاعب من دول. إضافات بقيم افتراضية.
+
+## طقس ديناميكي (إضافة 2026-12-23)
+- اختياري: `RaceConfig.dynamicWeather = true` بيقلب الطقس
+  CLEAR ↔ RAIN أثناء السباق على جدول حتمي بالبذرة، متوسطه
+  `weatherChangeSeconds` (افتراضي ٧٥ث، اهتزاز ±٣٥٪، حد أدنى ١٥ث).
+  مقفول افتراضيًا، فالسباق ثابت الطقس زي ما هو بالظبط.
+- `snap.weather` هو الطقس الحالي فعلًا (بيتغير)، و`snap.wetness01`
+  ٠..١ بلل الطريق: بيزيد في ~٢٠ث مطر وينشف في ~٤٠ث. التماسك
+  وفرملة الـAI والضباب بيتبعوا البلل تدريجيًا، مش قفزة مع القلبة.
+- توقع للـHUD: `snap.upcomingWeather` + `snap.weatherChangeInMs`
+  (null في الطقس الثابت أو بعد النهاية) لبانر «مطر جاي»، وحدث
+  `RaceEvent.WeatherChanged(weather)` عند القلبة للصوت/البانر.
+- الرندر بيغمّق الأسفلت ويرش رذاذ ورا العجل على قد البلل، وخطوط
+  المطر بتكتر كل ما الطريق يبتل. إضافات بقيم افتراضية.

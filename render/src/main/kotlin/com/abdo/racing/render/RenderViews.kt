@@ -150,7 +150,14 @@ class RaceRenderView @JvmOverloads constructor(
             path.reset()
             corners.forEachIndexed { j, p -> if (j == 0) path.moveTo(p!![0], p[1]) else path.lineTo(p!![0], p[1]) }
             path.close()
-            paint.color = if (i % 2 == 0) 0xFF33373D.toInt() else 0xFF2B2F35.toInt()
+            // Wet asphalt darkens toward blue-black with road wetness.
+            paint.color = when {
+                snap.wetness01 > 0.5f ->
+                    if (i % 2 == 0) 0xFF232A33.toInt() else 0xFF1D232B.toInt()
+                snap.wetness01 > 0.05f ->
+                    if (i % 2 == 0) 0xFF2B3038.toInt() else 0xFF252A31.toInt()
+                else -> if (i % 2 == 0) 0xFF33373D.toInt() else 0xFF2B2F35.toInt()
+            }
             c.drawPath(path, paint)
             // Edge lines
             paint.color = 0xFFE8E8E8.toInt(); paint.strokeWidth = max(1f, 30f / corners[0]!![2])
@@ -260,12 +267,15 @@ class RaceRenderView @JvmOverloads constructor(
         for ((car, p) in sorted) {
             val depth = p[2]; val size = (focal * 1.9f / depth).coerceIn(4f, w * 0.45f)
             val rel = car.heading - cam.heading
-            drawCar(c, p[0], p[1], size, rel, car, graphicsSettings, tod)
+            drawCar(c, p[0], p[1], size, rel, car, graphicsSettings, tod,
+                snap.wetness01)
         }
         if (rainy && graphicsSettings.particles) {
             paint.color = 0x66BFD8FF.toInt(); paint.strokeWidth = 1.5f
             val t = (snap.raceTimeMs % 1000) / 1000f
-            for (i in 0 until 90) {
+            // Streaks thicken as the road soaks (dynamic weather ramp).
+            val streaks = 35 + (snap.wetness01 * 65).toInt()
+            for (i in 0 until streaks) {
                 val x = (i * 137 % 1000) / 1000f * w
                 val y = ((i * 89 % 1000) / 1000f + t) % 1f * h
                 c.drawLine(x, y, x - 4f, y + 14f, paint)
@@ -390,7 +400,8 @@ class RaceRenderView @JvmOverloads constructor(
 
     private fun drawCar(c: Canvas, x: Float, y: Float, s: Float, rel: Float,
                         car: CarSnapshot, gs: GraphicsSettings,
-                        tod: TimeOfDay = TimeOfDay.SUNSET) {
+                        tod: TimeOfDay = TimeOfDay.SUNSET,
+                        wetness01: Float = 0f) {
         val colors = intArrayOf(0xFFE63B2E.toInt(), 0xFF2E7DE6.toInt(), 0xFFF2B705.toInt(),
             0xFF2EB872.toInt(), 0xFF9B4DE6.toInt(), 0xFFE6E6E6.toInt())
         val base = if (car.isPlayer) 0xFFE63B2E.toInt() else colors[abs(car.id) % colors.size]
@@ -436,6 +447,19 @@ class RaceRenderView @JvmOverloads constructor(
                 val r = s * (0.14f + i * 0.05f)
                 c.drawCircle(x - s * 0.38f, y + i * s * 0.13f, r, paint)
                 c.drawCircle(x + s * 0.38f, y + i * s * 0.13f, r, paint)
+            }
+        }
+        if (wetness01 > 0.25f && abs(car.forwardSpeed) > 12f &&
+            gs.particles && !car.offTrack) {
+            // Rooster-tail spray off the rear tires on a wet road;
+            // density follows wetness x speed (visibility cue in rain).
+            val n = 2 + (wetness01 * 4).toInt()
+            for (i in 0 until n) {
+                val alpha = ((1f - i / (n + 1f)) * wetness01 * 120).toInt()
+                paint.color = (alpha shl 24) or 0xC8DCEC
+                val r = s * (0.12f + i * 0.045f)
+                c.drawCircle(x - s * 0.36f, y + i * s * 0.12f, r, paint)
+                c.drawCircle(x + s * 0.36f, y + i * s * 0.12f, r, paint)
             }
         }
         if (car.driftIntensity > 0.15f && gs.particles && !car.offTrack) {

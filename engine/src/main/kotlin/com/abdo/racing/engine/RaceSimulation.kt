@@ -70,6 +70,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private var nextEliminationAtMs = Long.MAX_VALUE
     private var elements: List<TrackElement> = emptyList()
     private var paused = false
+    // Dynamic weather: current sky, road wetness following it gradually,
+    // and the seeded next flip (Long.MAX_VALUE = fixed weather).
+    private var currentWeather = config.weather
+    private var wetness01 = if (config.weather == Weather.RAIN) 1f else 0f
+    private var nextWeatherChangeAtMs = Long.MAX_VALUE
+    private var weatherRandom = Random(config.seed)
 
     init { reset() }
 
@@ -137,9 +143,42 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
     }
 
-    /** Combined weather x surface grip fed to physics and AI. */
-    private val gripMultiplier =
-        config.weather.gripMultiplier * config.surface.gripMultiplier
+    /** Combined wetness x surface grip fed to physics and AI. Wetness
+     *  interpolates dry <-> full rain grip, so a shower costs grip as
+     *  the road soaks and hands it back slowly as it dries. Fixed
+     *  weather pins wetness at 0/1, i.e. the old static multiplier. */
+    private val gripMultiplier: Float
+        get() = (1f - wetness01 * (1f - Weather.RAIN.gripMultiplier)) *
+            config.surface.gripMultiplier
+
+    /** Next dynamic-weather flip: mean interval with seeded ±35% jitter. */
+    private fun scheduleWeatherChange(fromMs: Long) {
+        if (!config.dynamicWeather) {
+            nextWeatherChangeAtMs = Long.MAX_VALUE
+            return
+        }
+        val mean = config.weatherChangeSeconds.coerceAtLeast(15f)
+        val seconds = mean * (0.65f + weatherRandom.nextFloat() * 0.7f)
+        nextWeatherChangeAtMs = fromMs + (seconds * 1000f).toLong()
+    }
+
+    /**
+     * Dynamic weather step: flip the sky on schedule (RACING only, so
+     * no post-race banners) and walk wetness toward soaked/dry —
+     * soaking in ~20s, drying in ~40s. Grip, AI corner speeds and fog
+     * all read wetness, so the whole field feels the same surface.
+     */
+    private fun updateWeather(dt: Float) {
+        if (phase == RacePhase.RACING && raceTimeMs >= nextWeatherChangeAtMs) {
+            currentWeather = if (currentWeather == Weather.RAIN)
+                Weather.CLEAR else Weather.RAIN
+            events += RaceEvent.WeatherChanged(currentWeather)
+            scheduleWeatherChange(raceTimeMs)
+        }
+        val target = if (currentWeather == Weather.RAIN) 1f else 0f
+        val rate = if (target > wetness01) 0.05f else 0.025f
+        wetness01 += clamp(target - wetness01, -rate * dt, rate * dt)
+    }
 
     private fun reset() {
         val random = Random(config.seed)
@@ -203,6 +242,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     (random.nextFloat() - 0.5f) * 0.22f, 0.3f, 1f)
         }
         elements = if (config.trackElements) TrackElements.build(track) else emptyList()
+        // Weather restarts with the grid; its RNG is separate so toggling
+        // dynamicWeather never reshuffles the field or AI personalities.
+        currentWeather = config.weather
+        wetness01 = if (config.weather == Weather.RAIN) 1f else 0f
+        weatherRandom = Random(config.seed * 31L + 7919L)
+        scheduleWeatherChange(0L)
         events.clear()
         camera.reset(player().body)
     }
@@ -252,6 +297,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         }
 
         raceTimeMs += (dt * 1000f).toLong().coerceAtLeast(1L)
+        updateWeather(dt)
         val playerTotal = player().totalProgress
         val bodies = racers.map { it.body }
 
@@ -617,7 +663,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             roadHalfWidth = track.halfWidth,
             totalLaps = config.laps,
             mode = config.mode,
-            weather = config.weather,
+            weather = currentWeather,
             surface = config.surface,
             nextEliminationInMs = if (config.mode == RaceMode.ELIMINATION &&
                 phase == RacePhase.RACING
@@ -626,7 +672,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             trackElements = elements.map { it.snapshot() },
             timeOfDay = config.timeOfDay ?: config.track.defaultTimeOfDay,
             fogDensity = (config.fogDensity ?: RaceEnvironment.fogDensity(
-                config.timeOfDay ?: config.track.defaultTimeOfDay, config.weather,
+                config.timeOfDay ?: config.track.defaultTimeOfDay, wetness01,
             )).coerceIn(0f, 1f),
             paused = paused,
             standings = ordered.mapIndexed { index, racer ->
@@ -644,6 +690,15 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     driftScore = racer.driftScore.toLong(),
                 )
             },
+            wetness01 = wetness01,
+            upcomingWeather = if (config.dynamicWeather &&
+                phase == RacePhase.RACING
+            ) {
+                if (currentWeather == Weather.RAIN) Weather.CLEAR else Weather.RAIN
+            } else null,
+            weatherChangeInMs = if (config.dynamicWeather &&
+                phase == RacePhase.RACING
+            ) (nextWeatherChangeAtMs - raceTimeMs).coerceAtLeast(0L) else null,
         )
     }
 

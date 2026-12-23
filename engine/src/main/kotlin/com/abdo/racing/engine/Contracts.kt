@@ -120,14 +120,18 @@ enum class TimeOfDay { DAY, SUNSET, NIGHT }
 /** Fog resolution shared by engine snapshot and ui/ preview. 0..1 density:
  *  night and rain stack; explicit RaceConfig.fogDensity overrides all. */
 object RaceEnvironment {
-    fun fogDensity(timeOfDay: TimeOfDay, weather: Weather): Float {
+    fun fogDensity(timeOfDay: TimeOfDay, weather: Weather): Float =
+        fogDensity(timeOfDay, if (weather == Weather.RAIN) 1f else 0f)
+
+    /** Fog from road wetness 0..1, so dynamic weather thickens and
+     *  clears gradually instead of popping with the rain toggle. */
+    fun fogDensity(timeOfDay: TimeOfDay, wetness01: Float): Float {
         val base = when (timeOfDay) {
             TimeOfDay.DAY -> 0.04f
             TimeOfDay.SUNSET -> 0.10f
             TimeOfDay.NIGHT -> 0.16f
         }
-        val rain = if (weather == Weather.RAIN) 0.22f else 0f
-        return (base + rain).coerceIn(0f, 1f)
+        return (base + wetness01.coerceIn(0f, 1f) * 0.22f).coerceIn(0f, 1f)
     }
 }
 
@@ -320,6 +324,14 @@ data class RaceConfig(
     val timeOfDay: TimeOfDay? = null,
     /** null = derived from time of day + weather (RaceEnvironment). */
     val fogDensity: Float? = null,
+    /** Weather flips CLEAR <-> RAIN mid-race on a seeded schedule; the
+     *  road wets and dries gradually (see RaceSnapshot.wetness01), so
+     *  grip and fog follow the surface, not the toggle. Off by default:
+     *  a fixed-weather race behaves exactly as before. */
+    val dynamicWeather: Boolean = false,
+    /** Mean seconds between dynamic-weather flips (seeded jitter
+     *  ±35% around it, minimum 15s). Ignored unless dynamicWeather. */
+    val weatherChangeSeconds: Float = 75f,
 )
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
@@ -464,6 +476,15 @@ data class RaceSnapshot(
     val paused: Boolean = false,
     /** Live classification in race order (result screen reads it as-is). */
     val standings: List<StandingEntry> = emptyList(),
+    /** Road wetness 0..1: rises while it rains, dries slower after.
+     *  Physics grip and fog already follow it; renderer darkens the
+     *  asphalt / scales spray by it, HUD can show a wet-track cue. */
+    val wetness01: Float = 0f,
+    /** Dynamic weather only: what the sky flips to next (null = fixed
+     *  weather or race over); HUD forecast banner with the countdown. */
+    val upcomingWeather: Weather? = null,
+    /** Dynamic weather only: ms until the flip (null like above). */
+    val weatherChangeInMs: Long? = null,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -496,6 +517,8 @@ sealed interface RaceEvent {
     data class NitroPickup(val carId: Int) : RaceEvent
     /** Car touched an explosive barrel; blast already applied. */
     data class BarrelExploded(val carId: Int, val position: Vec2) : RaceEvent
+    /** Dynamic weather flipped; wetness (and grip) follow gradually. */
+    data class WeatherChanged(val weather: Weather) : RaceEvent
 }
 
 /**

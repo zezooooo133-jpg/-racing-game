@@ -818,4 +818,74 @@ class EngineTest {
         assertTrue(qualities.count { it == StartQuality.POOR } <= 3,
             "AI launches are mostly clean: $qualities")
     }
+
+    @Test
+    fun `dynamic weather flips on seeded schedule and road wets then dries`() {
+        fun run(): Triple<List<Weather>, Float, Long> {
+            val engine = RaceEngine.create(
+                RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                    countdownSeconds = 0f, laps = 99, seed = 11L,
+                    dynamicWeather = true, weatherChangeSeconds = 15f))
+            val flips = mutableListOf<Weather>()
+            var peakWetness = 0f
+            var firstFlipMs = -1L
+            // Forecast is exposed before any flip: rain is coming.
+            repeat(30) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+            val early = engine.snapshot()
+            assertEquals(Weather.CLEAR, early.weather)
+            assertEquals(Weather.RAIN, early.upcomingWeather)
+            assertTrue((early.weatherChangeInMs ?: 0L) > 0L)
+            assertEquals(0f, early.wetness01, 0.001f)
+            val dryFog = early.fogDensity
+            repeat(60 * 75) {
+                engine.step(1f / 60f, PlayerInput(throttle = 1f))
+                for (e in engine.drainEvents()) {
+                    if (e is RaceEvent.WeatherChanged) {
+                        flips += e.weather
+                        if (firstFlipMs < 0L)
+                            firstFlipMs = engine.snapshot().raceTimeMs
+                    }
+                }
+                val snap = engine.snapshot()
+                assertTrue(snap.wetness01 in 0f..1f)
+                if (snap.wetness01 > peakWetness) peakWetness = snap.wetness01
+                if (snap.weather == Weather.RAIN && snap.wetness01 > 0.5f) {
+                    assertTrue(snap.fogDensity > dryFog,
+                        "fog thickens as the road soaks")
+                    assertEquals(Weather.CLEAR, snap.upcomingWeather)
+                }
+            }
+            return Triple(flips, peakWetness, firstFlipMs)
+        }
+        val (flips, peakWetness, firstFlipMs) = run()
+        assertTrue(flips.size >= 2, "weather flips more than once: $flips")
+        assertEquals(Weather.RAIN, flips[0])
+        assertEquals(Weather.CLEAR, flips[1])
+        assertTrue(peakWetness > 0.5f, "road soaks during rain: $peakWetness")
+        // Same seed, same schedule (deterministic forecast).
+        val again = run()
+        assertEquals(firstFlipMs, again.third)
+        assertEquals(flips, again.first)
+        // Fixed weather: no forecast, wetness pinned, no flip events.
+        val fixed = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f,
+                laps = 99, weather = Weather.RAIN))
+        repeat(60 * 10) { fixed.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val fixedSnap = fixed.snapshot()
+        assertEquals(Weather.RAIN, fixedSnap.weather)
+        assertEquals(1f, fixedSnap.wetness01, 0.001f)
+        assertEquals(null, fixedSnap.upcomingWeather)
+        assertEquals(null, fixedSnap.weatherChangeInMs)
+        assertTrue(fixed.drainEvents().none { it is RaceEvent.WeatherChanged })
+        // Restart resets sky and wetness to the configured start.
+        val dynamic = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f,
+                laps = 99, seed = 11L, dynamicWeather = true,
+                weatherChangeSeconds = 15f))
+        repeat(60 * 30) { dynamic.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        dynamic.restart()
+        val restarted = dynamic.snapshot()
+        assertEquals(Weather.CLEAR, restarted.weather)
+        assertEquals(0f, restarted.wetness01, 0.001f)
+    }
 }
