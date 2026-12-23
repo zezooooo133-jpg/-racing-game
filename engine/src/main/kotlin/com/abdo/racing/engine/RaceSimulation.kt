@@ -52,6 +52,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var lastSectorMs: Long? = null
         var lastSectorDeltaMs: Long? = null
         val bestSectorMs = arrayOfNulls<Long>(3)
+        var startQuality = StartQuality.NONE
+        /** AI rev target held through the countdown (player revs live). */
+        var launchRevTarget = 0.7f
     }
 
     private val track = Track(config.track)
@@ -112,6 +115,28 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         events += RaceEvent.PlayerResetToTrack
     }
 
+    /** Grade each car's held revs at the green light and arm its launch
+     *  window. Sweet zone 0.62..0.82 = PERFECT (+35% accel, 1.2s), the
+     *  shoulders GOOD (+15%, 0.9s); floored = wheelspin, idle = bogged
+     *  (both POOR, weaker accel briefly). A countdown under 0.5s is a
+     *  preview/test start and is not graded. */
+    private fun gradeLaunches() {
+        if (config.countdownSeconds < 0.5f) return
+        for (racer in racers) {
+            val rev = racer.body.engineRpm01
+            val (quality, mul, seconds) = when {
+                rev in 0.62f..0.82f -> Triple(StartQuality.PERFECT, 1.35f, 1.2f)
+                rev in 0.45f..0.92f -> Triple(StartQuality.GOOD, 1.15f, 0.9f)
+                rev > 0.92f -> Triple(StartQuality.POOR, 0.55f, 0.9f)
+                else -> Triple(StartQuality.POOR, 0.75f, 0.7f)
+            }
+            racer.startQuality = quality
+            racer.body.launchAccelMul = mul
+            racer.body.launchTimer = seconds
+            events += RaceEvent.RaceStart(racer.id, quality)
+        }
+    }
+
     /** Combined weather x surface grip fed to physics and AI. */
     private val gripMultiplier =
         config.weather.gripMultiplier * config.surface.gripMultiplier
@@ -164,6 +189,19 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         finishCounter = 0
         nextEliminationAtMs =
             (config.eliminationIntervalSeconds.coerceAtLeast(1f) * 1000f).toLong()
+        // AI launch revs: skill centres them in the sweet zone, reckless
+        // drivers over-rev toward wheelspin, clean ones play safe.
+        for (racer in racers) {
+            val ai = racer.ai ?: continue
+            val personalityBias = when (ai.personality) {
+                AiPersonality.RECKLESS -> 0.14f
+                AiPersonality.AGGRESSIVE -> 0.06f
+                AiPersonality.CLEAN -> -0.05f
+            }
+            racer.launchRevTarget = clamp(
+                0.52f + ai.skill * 0.22f + personalityBias +
+                    (random.nextFloat() - 0.5f) * 0.22f, 0.3f, 1f)
+        }
         elements = if (config.trackElements) TrackElements.build(track) else emptyList()
         events.clear()
         camera.reset(player().body)
@@ -183,6 +221,18 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private fun fixedStep(dt: Float, playerInput: PlayerInput) {
         when (phase) {
             RacePhase.COUNTDOWN -> {
+                // Rev on the grid: rpm chases the throttle (player) or the
+                // AI's launch target, so the rev bar/audio teach the start
+                // and the grade at green reads the held revs.
+                for (racer in racers) {
+                    val target = if (racer.isPlayer)
+                        0.14f + clamp(playerInput.throttle, 0f, 1f) * 0.86f
+                    else racer.launchRevTarget
+                    val body = racer.body
+                    body.engineRpm01 += (target - body.engineRpm01) *
+                        clamp(dt * 6f, 0f, 1f)
+                    body.gear = 1
+                }
                 countdownLeft -= dt
                 val tick = kotlin.math.ceil(countdownLeft).toInt()
                 if (tick in 1..3 && tick != lastCountdownTick) {
@@ -192,6 +242,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 if (countdownLeft <= 0f) {
                     phase = RacePhase.RACING
                     racers.forEach { it.lapStartMs = 0L }
+                    gradeLaunches()
                     events += RaceEvent.GreenLight
                 }
                 camera.update(player().body, dt)
@@ -557,6 +608,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     slipstream01 = racer.body.slipstream01,
                     engineRpm01 = racer.body.engineRpm01,
                     gear = racer.body.gear,
+                    startQuality = racer.startQuality,
+                    launching = racer.body.launchTimer > 0f,
                 )
             },
             camera = camera.current(),

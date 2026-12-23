@@ -31,7 +31,7 @@ enum class AiPersonality(
  * seeded [random], so a race stays deterministic for a given seed.
  */
 class AiDriver(
-    private val skill: Float,          // 0..1
+    val skill: Float,                  // 0..1 (launch revs read it)
     private val laneOffset: Float,     // meters left/right of centerline
     val personality: AiPersonality = AiPersonality.CLEAN,
     random: Random,

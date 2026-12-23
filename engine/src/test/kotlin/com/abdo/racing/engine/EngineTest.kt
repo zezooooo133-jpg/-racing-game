@@ -775,4 +775,47 @@ class EngineTest {
         }
         assertTrue(sawTow, "a car in traffic gets a slipstream tow")
     }
+
+    @Test
+    fun `grid launch grades held revs`() {
+        fun launch(throttle: Float): Pair<StartQuality, Float> {
+            val engine = RaceEngine.create(
+                RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                    countdownSeconds = 3f, laps = 99))
+            var quality = StartQuality.NONE
+            // Hold the throttle through the countdown, then launch flat out.
+            repeat(60 * 3) {
+                engine.step(1f / 60f, PlayerInput(throttle = throttle))
+                engine.drainEvents().filterIsInstance<RaceEvent.RaceStart>()
+                    .forEach { quality = it.quality }
+            }
+            assertTrue(engine.snapshot().player.engineRpm01 > 0f)
+            repeat(60) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+            return quality to engine.snapshot().player.forwardSpeed
+        }
+        // Sweet zone: rev target 0.14 + 0.68*0.86 ~ 0.72.
+        val (perfectQ, perfectSpeed) = launch(0.68f)
+        assertEquals(StartQuality.PERFECT, perfectQ)
+        val (spinQ, spinSpeed) = launch(1f)
+        assertEquals(StartQuality.POOR, spinQ, "floored throttle wheelspins")
+        val (bogQ, bogSpeed) = launch(0f)
+        assertEquals(StartQuality.POOR, bogQ, "idling bogs down")
+        assertTrue(perfectSpeed > spinSpeed + 1f && perfectSpeed > bogSpeed + 1f,
+            "perfect start pulls ahead: $perfectSpeed vs spin $spinSpeed bog $bogSpeed")
+        // Short countdown = ungraded preview start, no penalty window.
+        val preview = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f))
+        repeat(10) { preview.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertEquals(StartQuality.NONE, preview.snapshot().player.startQuality)
+        assertTrue(!preview.snapshot().player.launching)
+        // Field race: every car is graded at green, AI mostly launch well.
+        val field = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                opponentCount = 7, countdownSeconds = 3f, laps = 99))
+        repeat(60 * 3 + 30) { field.step(1f / 60f, PlayerInput(throttle = 0.68f)) }
+        val qualities = field.snapshot().cars.map { it.startQuality }
+        assertTrue(qualities.none { it == StartQuality.NONE }, "all graded: $qualities")
+        assertTrue(qualities.count { it == StartQuality.POOR } <= 3,
+            "AI launches are mostly clean: $qualities")
+    }
 }

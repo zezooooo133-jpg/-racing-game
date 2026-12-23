@@ -393,6 +393,10 @@ data class CarSnapshot(
     val engineRpm01: Float = 0f,
     /** Current gear 1..6 (0 = reverse); HUD/audio cue only. */
     val gear: Int = 1,
+    /** Grid-launch grade, set at the green light (HUD banner cue). */
+    val startQuality: StartQuality = StartQuality.NONE,
+    /** True while the launch bonus/wheelspin window is still acting. */
+    val launching: Boolean = false,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */
@@ -413,6 +417,12 @@ data class StandingEntry(
 
 /** Camera view ui/ cycles with one button; engine owns the framing. */
 enum class CameraMode { CHASE, CHASE_FAR, HOOD }
+
+/** How a car left the grid. Revving into the sweet zone during the
+ *  countdown (see [CarSnapshot.engineRpm01]) earns PERFECT/GOOD and a
+ *  short acceleration bonus; flooring it wheelspins and idling bogs
+ *  down (both POOR). NONE = countdown too short to grade (previews). */
+enum class StartQuality { NONE, POOR, GOOD, PERFECT }
 
 data class CameraSnapshot(
     val position: Vec2,
@@ -462,6 +472,9 @@ data class RaceSnapshot(
 sealed interface RaceEvent {
     data class CountdownTick(val secondsLeft: Int) : RaceEvent
     data object GreenLight : RaceEvent
+    /** A car left the grid; ui/ banners the player's [quality] and can
+     *  sting AI launches. Fires once per car at the green light. */
+    data class RaceStart(val carId: Int, val quality: StartQuality) : RaceEvent
     data class LapCompleted(val carId: Int, val lap: Int, val lapMs: Long, val isBest: Boolean) : RaceEvent
     /** Timing-sector split (sector 1..3); [deltaVsBestMs] negative = faster
      *  than that car's previous best for the sector (null = first time). */

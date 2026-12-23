@@ -17,6 +17,10 @@ class CarBody(val spec: CarSpec) {
     var slipstream01: Float = 0f
     var engineRpm01: Float = 0f
     var gear: Int = 1
+    /** Grid-launch window: acceleration multiplier while [launchTimer]
+     *  runs (>1 perfect/good start bonus, <1 wheelspin/bogged). */
+    var launchAccelMul: Float = 1f
+    var launchTimer: Float = 0f
 
     val forward: Vec2 get() = Vec2.fromAngle(heading)
     val forwardSpeed: Float get() = velocity.dot(forward)
@@ -68,8 +72,11 @@ object CarPhysics {
         val brake = clamp(input.brake, 0f, 1f)
         if (throttle > 0f && vF < topSpeed) {
             val fade = 1f - clamp(vF / topSpeed, 0f, 1f) * 0.75f
-            vF += spec.acceleration * boost * fade * throttle * (0.55f + 0.45f * gripMul) * dt
+            val launch = if (car.launchTimer > 0f) car.launchAccelMul else 1f
+            vF += spec.acceleration * boost * fade * throttle * launch *
+                (0.55f + 0.45f * gripMul) * dt
         }
+        if (car.launchTimer > 0f) car.launchTimer = (car.launchTimer - dt).coerceAtLeast(0f)
         if (brake > 0f) {
             if (vF > 0.5f) {
                 vF -= spec.brakePower * brake * (0.5f + 0.5f * gripMul) * dt // wet/loose = longer braking
