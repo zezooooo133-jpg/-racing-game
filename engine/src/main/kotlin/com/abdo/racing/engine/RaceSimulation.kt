@@ -35,6 +35,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var finishMs = 0L
         var finishPosition = 0
         var wrongWayWarned = false
+        var wrongWay = false
         var eliminated = false
         var eliminationPosition = 0
         var driftScore = 0.0
@@ -57,10 +58,39 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private var finishCounter = 0
     private var nextEliminationAtMs = Long.MAX_VALUE
     private var elements: List<TrackElement> = emptyList()
+    private var paused = false
 
     init { reset() }
 
     override fun restart() = reset()
+
+    override fun setPaused(paused: Boolean) {
+        this.paused = paused
+        if (paused) accumulator = 0f // resume must not replay held frame time
+    }
+
+    override fun isPaused(): Boolean = paused
+
+    override fun resetPlayerToTrack() {
+        val p = player()
+        if (phase != RacePhase.RACING || p.finished || p.eliminated) return
+        // Back to the centerline at the last known progress (never the
+        // geometric nearest point, so cutting across cannot gain ground),
+        // facing the driving direction and stopped: the time lost is the
+        // penalty, sectors/lap state are untouched.
+        val (point, tangent) = track.pointAt(p.lastProgress)
+        p.body.position = point
+        p.body.heading = tangent.angle()
+        p.body.velocity = Vec2.ZERO
+        p.body.nitroActive = false
+        p.body.drifting = false
+        p.body.offTrack = false
+        p.wrongWay = false
+        p.wrongWayWarned = false
+        p.nearest = track.nearest(point)
+        camera.reset(p.body)
+        events += RaceEvent.PlayerResetToTrack
+    }
 
     /** Combined weather x surface grip fed to physics and AI. */
     private val gripMultiplier =
@@ -106,6 +136,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             }
         }
         phase = RacePhase.COUNTDOWN
+        paused = false
         countdownLeft = config.countdownSeconds
         lastCountdownTick = Int.MAX_VALUE
         raceTimeMs = 0L
@@ -121,6 +152,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     private fun player(): Racer = racers.first { it.isPlayer }
 
     override fun step(frameDtSeconds: Float, playerInput: PlayerInput) {
+        if (paused) return
         accumulator += frameDtSeconds.coerceIn(0f, MAX_FRAME_DT)
         while (accumulator >= FIXED_DT) {
             fixedStep(FIXED_DT, playerInput)
@@ -175,7 +207,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             racer.body.offTrack = abs(nearest.lateral) > track.halfWidth
             Collision.resolveWall(racer.body, nearest, track.halfWidth)?.let { hit ->
                 addDamage(racer, (hit.impactSpeed - 2.5f) / 80f)
-                events += RaceEvent.Collision(racer.id, hit.impactSpeed, withWall = true)
+                events += RaceEvent.Collision(racer.id, hit.impactSpeed, withWall = true,
+                    position = racer.body.position)
             }
             updateProgress(racer, nearest)
         }
@@ -190,8 +223,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             // resolveCars indexes bodies in racer order, ids match slots.
             racers.getOrNull(hit.aId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
             racers.getOrNull(hit.bId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
-            events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false)
-            events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false)
+            val mid = (bodies[hit.aId].position + bodies[hit.bId].position) * 0.5f
+            events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false, position = mid)
+            events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false, position = mid)
         }
 
         if (phase == RacePhase.RACING && (player().finished || player().eliminated)) {
@@ -207,9 +241,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         racer.totalProgress += delta
         racer.lastProgress = nearest.progress
 
+        val facing = racer.body.forward.dot(nearest.tangent)
+        racer.wrongWay = phase == RacePhase.RACING &&
+            facing < -0.4f && abs(racer.body.forwardSpeed) > 4f
         if (racer.isPlayer && phase == RacePhase.RACING) {
-            val facing = racer.body.forward.dot(nearest.tangent)
-            if (facing < -0.4f && abs(racer.body.forwardSpeed) > 4f && !racer.wrongWayWarned) {
+            if (racer.wrongWay && !racer.wrongWayWarned) {
                 racer.wrongWayWarned = true
                 events += RaceEvent.PlayerWrongWay
             } else if (facing > 0.2f) {
@@ -366,8 +402,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         racer.damage = (racer.damage + amount.coerceAtMost(0.25f)).coerceAtMost(1f)
     }
 
-    private fun rankings(): Map<Int, Int> {
-        val sorted = racers.sortedWith(
+    private fun orderedRacers(): List<Racer> = racers.sortedWith(
             compareByDescending<Racer> { it.finished }
                 .thenBy { if (it.finished) it.finishPosition else Int.MAX_VALUE }
                 .thenBy { it.eliminated } // live cars ahead of knocked-out ones
@@ -376,11 +411,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 }
                 .thenByDescending { it.totalProgress }
         )
-        return sorted.mapIndexed { index, racer -> racer.id to index + 1 }.toMap()
-    }
+
+    private fun rankings(): Map<Int, Int> =
+        orderedRacers().mapIndexed { index, racer -> racer.id to index + 1 }.toMap()
 
     override fun snapshot(): RaceSnapshot {
-        val ranks = rankings()
+        val ordered = orderedRacers()
+        val ranks = ordered.mapIndexed { index, racer -> racer.id to index + 1 }.toMap()
+        val leaderProgress = ordered.firstOrNull()?.totalProgress ?: 0f
         return RaceSnapshot(
             phase = phase,
             countdownLeft = countdownLeft.coerceAtLeast(0f),
@@ -409,6 +447,21 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     boostPadActive = raceTimeMs < racer.boostFlameUntilMs,
                     aiPersonality = racer.ai?.personality,
                     damage = racer.damage,
+                    lateralSpeed = racer.body.lateralSpeed,
+                    driftIntensity = (abs(racer.body.lateralSpeed) / 12f).coerceIn(0f, 1f),
+                    wrongWay = racer.wrongWay,
+                    currentLapMs = if (phase == RacePhase.COUNTDOWN) 0L
+                        else (raceTimeMs - racer.lapStartMs).coerceAtLeast(0L),
+                    gapToAheadMeters = ordered.getOrNull(ranks.getValue(racer.id) - 2)
+                        ?.let { (it.totalProgress - racer.totalProgress).coerceAtLeast(0f) },
+                    gapToAheadSeconds = ordered.getOrNull(ranks.getValue(racer.id) - 2)
+                        ?.let {
+                            val meters = (it.totalProgress - racer.totalProgress)
+                                .coerceAtLeast(0f)
+                            meters / racer.body.forwardSpeed.coerceAtLeast(8f)
+                        },
+                    gapToBehindMeters = ordered.getOrNull(ranks.getValue(racer.id))
+                        ?.let { (racer.totalProgress - it.totalProgress).coerceAtLeast(0f) },
                 )
             },
             camera = camera.update(player().body, FIXED_DT),
@@ -427,6 +480,22 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             fogDensity = (config.fogDensity ?: RaceEnvironment.fogDensity(
                 config.timeOfDay ?: config.track.defaultTimeOfDay, config.weather,
             )).coerceIn(0f, 1f),
+            paused = paused,
+            standings = ordered.mapIndexed { index, racer ->
+                StandingEntry(
+                    position = index + 1,
+                    carId = racer.id,
+                    isPlayer = racer.isPlayer,
+                    specId = racer.body.spec.id,
+                    finished = racer.finished,
+                    eliminated = racer.eliminated,
+                    totalMs = if (racer.finished) racer.finishMs else null,
+                    bestLapMs = racer.bestLapMs,
+                    gapToLeaderMeters = (leaderProgress - racer.totalProgress)
+                        .coerceAtLeast(0f),
+                    driftScore = racer.driftScore.toLong(),
+                )
+            },
         )
     }
 

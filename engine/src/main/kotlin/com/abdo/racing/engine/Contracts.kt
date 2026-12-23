@@ -357,6 +357,41 @@ data class CarSnapshot(
     /** Visual damage 0..1 from impacts/barrels; renderer dents/smokes,
      *  physics is unaffected (roadmap: visual damage, no death spiral). */
     val damage: Float = 0f,
+    /** Signed sideways speed m/s (drift direction/strength for smoke,
+     *  skid marks, tire audio and haptics). */
+    val lateralSpeed: Float = 0f,
+    /** 0..1 slide intensity: 0 straight, 1 full drift. Renderer scales
+     *  smoke/skid darkness by it; ui/ can scale tire sound/haptics. */
+    val driftIntensity: Float = 0f,
+    /** Driving against the track direction at speed (HUD warning state;
+     *  the one-shot PlayerWrongWay event still fires on entry). */
+    val wrongWay: Boolean = false,
+    /** Ms elapsed in the current lap (0 in countdown; HUD lap timer). */
+    val currentLapMs: Long = 0L,
+    /** Meters of race progress to the car directly ahead (null = leader).
+     *  Progress-based, so it stays true through corners and lap wraps. */
+    val gapToAheadMeters: Float? = null,
+    /** Approx seconds to the car ahead at this car's current pace
+     *  (null = leader); HUD "+1.2s" style. Estimate, not a timing loop. */
+    val gapToAheadSeconds: Float? = null,
+    /** Meters of race progress to the car directly behind (null = last). */
+    val gapToBehindMeters: Float? = null,
+)
+
+/** One row of the live/final classification (result screen + HUD tower). */
+data class StandingEntry(
+    val position: Int,
+    val carId: Int,
+    val isPlayer: Boolean,
+    val specId: String,
+    val finished: Boolean,
+    val eliminated: Boolean = false,
+    /** Finish time once finished, else null. */
+    val totalMs: Long? = null,
+    val bestLapMs: Long? = null,
+    /** Meters behind the leader's race progress (0 for the leader). */
+    val gapToLeaderMeters: Float = 0f,
+    val driftScore: Long = 0L,
 )
 
 data class CameraSnapshot(
@@ -393,6 +428,10 @@ data class RaceSnapshot(
     val timeOfDay: TimeOfDay = TimeOfDay.SUNSET,
     /** Resolved fog 0..1 for renderer distance fade / ui preview. */
     val fogDensity: Float = 0f,
+    /** True while ui/ has the race paused; step() advances nothing. */
+    val paused: Boolean = false,
+    /** Live classification in race order (result screen reads it as-is). */
+    val standings: List<StandingEntry> = emptyList(),
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -405,8 +444,13 @@ sealed interface RaceEvent {
     data class CarFinished(val carId: Int, val positionInRace: Int, val totalMs: Long) : RaceEvent
     /** ELIMINATION knockout; [remainingCount] cars are still alive after it. */
     data class CarEliminated(val carId: Int, val positionInRace: Int, val remainingCount: Int) : RaceEvent
-    data class Collision(val carId: Int, val impactSpeed: Float, val withWall: Boolean) : RaceEvent
+    data class Collision(val carId: Int, val impactSpeed: Float, val withWall: Boolean,
+        /** World position of the impact (sparks/camera shake origin). */
+        val position: Vec2 = Vec2.ZERO) : RaceEvent
     data object PlayerWrongWay : RaceEvent
+    /** Player used reset-to-track (sound/haptic cue; car is stopped on the
+     *  centerline at its last known progress, no shortcut gain). */
+    data object PlayerResetToTrack : RaceEvent
     /** Car crossed a boost pad and got the impulse (sound/flame cue). */
     data class BoostPadHit(val carId: Int) : RaceEvent
     /** Car collected a nitro pickup (tank refilled). */
@@ -428,6 +472,15 @@ interface RaceEngine {
     fun drainEvents(): List<RaceEvent>
     /** Reset to the grid with the same config (ui/ "restart race"). */
     fun restart()
+    /** Put the player back on the centerline facing the driving direction,
+     *  stopped, at the last known progress (ui/ "reset car" button for a
+     *  stuck/flipped/wrong-way car). No-op in countdown or after finish. */
+    fun resetPlayerToTrack() {}
+    /** Pause/resume (ui/ pause menu, app backgrounded). While paused step()
+     *  is a no-op and the accumulator is dropped, so resuming never lurches
+     *  forward; countdown, timers and elimination all freeze with the race. */
+    fun setPaused(paused: Boolean) {}
+    fun isPaused(): Boolean = false
 
     companion object {
         fun create(config: RaceConfig): RaceEngine = RaceSimulation(config)

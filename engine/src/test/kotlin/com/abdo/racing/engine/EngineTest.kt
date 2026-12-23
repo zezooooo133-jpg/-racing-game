@@ -573,4 +573,116 @@ class EngineTest {
         assertEquals(0f, engine.snapshot().player.damage, 0.001f,
             "restart returns a clean car")
     }
+
+    @Test
+    fun `drift intensity and collision position are exposed`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                countdownSeconds = 0f)
+        )
+        var maxIntensity = 0f
+        var sawCollisionAtCar = false
+        repeat(60 * 45) {
+            // Build speed, then handbrake turns to force a slide + wall hits.
+            val input = if (it < 60 * 6) PlayerInput(throttle = 1f)
+                else PlayerInput(throttle = 1f, steer = 1f, handbrake = it % 120 < 60)
+            engine.step(1f / 60f, input)
+            val snap = engine.snapshot()
+            maxIntensity = maxOf(maxIntensity, snap.player.driftIntensity)
+            assertTrue(snap.player.driftIntensity in 0f..1f)
+            assertEquals(
+                (kotlin.math.abs(snap.player.lateralSpeed) / 12f).coerceIn(0f, 1f),
+                snap.player.driftIntensity, 0.001f)
+            for (e in engine.drainEvents()) {
+                if (e is RaceEvent.Collision && e.position != Vec2.ZERO &&
+                    e.position.distanceTo(snap.player.position) < 6f)
+                    sawCollisionAtCar = true
+            }
+        }
+        assertTrue(maxIntensity > 0.2f, "handbrake slide should register, was $maxIntensity")
+        assertTrue(sawCollisionAtCar, "collision events carry the impact position")
+    }
+
+    @Test
+    fun `reset to track stops car on centerline without progress gain`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+                countdownSeconds = 0f)
+        )
+        // Countdown-less start still needs one step to go green.
+        repeat(60 * 8) { engine.step(1f / 60f, PlayerInput(throttle = 1f, steer = 1f)) }
+        val before = engine.snapshot()
+        assertTrue(before.player.currentLapMs > 0L, "lap timer runs")
+        engine.drainEvents()
+        engine.resetPlayerToTrack()
+        val after = engine.snapshot()
+        assertEquals(0f, after.player.forwardSpeed, 0.001f, "reset stops the car")
+        assertTrue(!after.player.offTrack && !after.player.wrongWay)
+        assertEquals(before.player.lap, after.player.lap, "lap state untouched")
+        assertTrue(engine.drainEvents().any { it is RaceEvent.PlayerResetToTrack })
+        // On the centerline: distance to nearest centerline point is small.
+        val track = Track(TrackCatalog.OVAL)
+        assertTrue(kotlin.math.abs(track.nearest(after.player.position).lateral) < 1f,
+            "reset lands on the centerline")
+        // Driving on from the reset works and the lap timer keeps counting.
+        repeat(60 * 3) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertTrue(engine.snapshot().player.forwardSpeed > 3f)
+        assertTrue(engine.snapshot().player.currentLapMs > before.player.currentLapMs)
+    }
+
+    @Test
+    fun `pause freezes race and resume does not lurch`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                opponentCount = 3, countdownSeconds = 0f)
+        )
+        repeat(60 * 5) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val before = engine.snapshot()
+        engine.setPaused(true)
+        assertTrue(engine.isPaused() && engine.snapshot().paused)
+        repeat(60 * 10) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val frozen = engine.snapshot()
+        assertEquals(before.raceTimeMs, frozen.raceTimeMs, "timers freeze")
+        assertEquals(before.player.position, frozen.player.position, "cars freeze")
+        engine.setPaused(false)
+        engine.step(1f / 60f, PlayerInput(throttle = 1f))
+        val resumed = engine.snapshot()
+        assertTrue(resumed.raceTimeMs - frozen.raceTimeMs <= 34L,
+            "resume advances one frame, not the held time")
+        engine.setPaused(true); engine.restart()
+        assertTrue(!engine.isPaused(), "restart clears pause")
+    }
+
+    @Test
+    fun `gaps and standings mirror the live order`() {
+        val engine = RaceEngine.create(
+            RaceConfig(mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+                opponentCount = 5, countdownSeconds = 0f)
+        )
+        repeat(60 * 20) { engine.step(1f / 60f, PlayerInput(throttle = 0.7f)) }
+        val snap = engine.snapshot()
+        assertEquals(snap.cars.size, snap.standings.size)
+        assertEquals((1..snap.cars.size).toList(), snap.standings.map { it.position })
+        assertEquals(0f, snap.standings.first().gapToLeaderMeters, 0.001f)
+        assertTrue(snap.standings.zipWithNext().all { (a, b) ->
+            b.gapToLeaderMeters >= a.gapToLeaderMeters - 0.001f },
+            "gap to leader grows down the order")
+        val leader = snap.cars.first { it.positionInRace == 1 }
+        val last = snap.cars.maxByOrNull { it.positionInRace }!!
+        assertEquals(null, leader.gapToAheadMeters, "leader has nobody ahead")
+        assertEquals(null, leader.gapToAheadSeconds)
+        assertEquals(null, last.gapToBehindMeters, "last has nobody behind")
+        for (car in snap.cars) {
+            car.gapToAheadMeters?.let { assertTrue(it >= 0f) }
+            car.gapToAheadSeconds?.let { assertTrue(it >= 0f) }
+            car.gapToBehindMeters?.let { assertTrue(it >= 0f) }
+        }
+        // Adjacent gaps agree from both sides of the same pair.
+        val byPosition = snap.cars.sortedBy { it.positionInRace }
+        for ((ahead, behind) in byPosition.zipWithNext()) {
+            assertEquals(ahead.gapToBehindMeters!!, behind.gapToAheadMeters!!, 0.001f)
+        }
+        assertEquals(snap.player.id,
+            snap.standings.first { it.isPlayer }.carId)
+    }
 }

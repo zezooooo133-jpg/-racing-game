@@ -23,7 +23,48 @@ class RaceRenderView @JvmOverloads constructor(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
 
-    fun setSnapshot(s: RaceSnapshot) { snapshot = s; postInvalidateOnAnimation() }
+    // Persistent skid marks (world-space segments, capped ring) and
+    // one-shot spark/explosion bursts fed from RaceEvents via onEvents.
+    private data class Skid(val a: Vec2, val b: Vec2, val strength: Float, val bornMs: Long)
+    private data class Burst(val at: Vec2, val bornMs: Long, val power: Float, val fire: Boolean)
+    private val skids = ArrayDeque<Skid>()
+    private val bursts = ArrayDeque<Burst>()
+    private val lastRear = HashMap<Int, Pair<Vec2, Vec2>>()
+
+    fun setSnapshot(s: RaceSnapshot) {
+        snapshot = s
+        if (graphicsSettings.particles && s.phase == RacePhase.RACING) {
+            for (car in s.cars) {
+                val fwd = Vec2.fromAngle(car.heading)
+                val side = fwd.perp() * 0.8f
+                val rear = car.position - fwd * 1.5f
+                val wheels = (rear + side) to (rear - side)
+                val prev = lastRear.put(car.id, wheels)
+                if (prev != null && car.driftIntensity > 0.25f && !car.offTrack) {
+                    skids.addLast(Skid(prev.first, wheels.first, car.driftIntensity, s.raceTimeMs))
+                    skids.addLast(Skid(prev.second, wheels.second, car.driftIntensity, s.raceTimeMs))
+                    while (skids.size > 900) skids.removeFirst()
+                }
+            }
+            while (skids.isNotEmpty() && s.raceTimeMs - skids.first().bornMs > 20_000L)
+                skids.removeFirst()
+        }
+        postInvalidateOnAnimation()
+    }
+
+    /** ui/ forwards drained RaceEvents here for sparks/explosions. */
+    fun onEvents(events: List<RaceEvent>) {
+        val now = snapshot?.raceTimeMs ?: return
+        for (e in events) when (e) {
+            is RaceEvent.Collision ->
+                if (e.impactSpeed > 3f) bursts.addLast(
+                    Burst(e.position, now, (e.impactSpeed / 18f).coerceIn(0.2f, 1f), false))
+            is RaceEvent.BarrelExploded ->
+                bursts.addLast(Burst(e.position, now, 1f, true))
+            else -> Unit
+        }
+        while (bursts.size > 24) bursts.removeFirst()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -118,6 +159,50 @@ class RaceRenderView @JvmOverloads constructor(
             c.drawLine(corners[1]!![0], corners[1]!![1], corners[2]!![0], corners[2]!![1], paint)
             paint.style = Paint.Style.FILL
         }
+        // Skid marks on the asphalt (fade over 20s), then spark bursts.
+        if (graphicsSettings.particles) {
+            paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND
+            for (sk in skids) {
+                val a = project(sk.a) ?: continue; val b = project(sk.b) ?: continue
+                val age = (snap.raceTimeMs - sk.bornMs).coerceAtLeast(0L) / 20_000f
+                val alpha = ((1f - age) * sk.strength * 170).toInt().coerceIn(0, 255)
+                if (alpha <= 4) continue
+                paint.color = (alpha shl 24) or 0x0A0A0A
+                paint.strokeWidth = (focal * 0.32f / b[2]).coerceIn(1f, w * 0.05f)
+                c.drawLine(a[0], a[1], b[0], b[1], paint)
+            }
+            paint.style = Paint.Style.FILL
+            val it = bursts.iterator()
+            while (it.hasNext()) {
+                val burst = it.next()
+                val ageMs = snap.raceTimeMs - burst.bornMs
+                if (ageMs > 650L) { it.remove(); continue }
+                val p = project(burst.at) ?: continue
+                val t = ageMs / 650f
+                val size = (focal * (1.2f + 2.6f * burst.power) / p[2]).coerceIn(4f, w * 0.5f)
+                if (burst.fire) {
+                    paint.color = (((1f - t) * 200).toInt() shl 24) or 0xFF7A1A
+                    c.drawCircle(p[0], p[1] - size * (0.3f + t * 0.5f),
+                        size * (0.35f + t * 0.55f), paint)
+                    paint.color = (((1f - t) * 160).toInt() shl 24) or 0x333333
+                    c.drawCircle(p[0], p[1] - size * (0.6f + t * 0.9f),
+                        size * (0.3f + t * 0.6f), paint)
+                }
+                paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND
+                for (i in 0 until 14) {
+                    val ang = i * 2.39996f + burst.bornMs % 7 // golden-angle spread
+                    val dist = size * t * (0.5f + (i % 5) * 0.18f) * burst.power
+                    val sx = p[0] + cos(ang) * dist
+                    val sy = p[1] - size * 0.25f + sin(ang) * dist * 0.6f + size * t * t * 0.5f
+                    paint.color = (((1f - t) * 255).toInt() shl 24) or
+                        if (i % 3 == 0) 0xFFFFFF else 0xFFC23D
+                    paint.strokeWidth = max(1f, size * 0.03f)
+                    c.drawLine(sx, sy, sx - cos(ang) * size * 0.12f,
+                        sy - sin(ang) * size * 0.07f, paint)
+                }
+                paint.style = Paint.Style.FILL
+            }
+        }
         // Track elements (boost pads / nitro pickups / barrels), far-to-near
         val elems = snap.trackElements.filter { it.active }
             .mapNotNull { el -> project(el.position)?.let { el to it } }
@@ -194,10 +279,82 @@ class RaceRenderView @JvmOverloads constructor(
                 (alpha shl 24) or fogColor, fogColor, Shader.TileMode.CLAMP)
             c.drawRect(0f, h * 0.30f, w, h, paint); paint.shader = null
         }
+        // Speed lines at high player speed / nitro (postEffects tier).
+        val player = snap.cars.firstOrNull { it.isPlayer }
+        if (graphicsSettings.postEffects && player != null &&
+            (player.forwardSpeed > 38f || player.nitroActive)) {
+            val strength = if (player.nitroActive) 1f
+                else ((player.forwardSpeed - 38f) / 25f).coerceIn(0f, 1f)
+            paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND
+            for (i in 0 until 26) {
+                val ang = i / 26f * PI.toFloat() * 2f +
+                    (snap.raceTimeMs % 90) / 90f * 0.12f
+                val r0 = max(w, h) * (0.34f + (i % 4) * 0.05f)
+                val len = max(w, h) * 0.10f * strength * (0.6f + (i % 3) * 0.3f)
+                paint.color = ((strength * 110).toInt() shl 24) or 0xFFFFFF
+                paint.strokeWidth = 2f
+                c.drawLine(w / 2 + cos(ang) * r0, h / 2 + sin(ang) * r0 * 0.7f,
+                    w / 2 + cos(ang) * (r0 + len), h / 2 + sin(ang) * (r0 + len) * 0.7f, paint)
+            }
+            paint.style = Paint.Style.FILL
+        }
+        if (snap?.player?.wrongWay == true) {
+            // Pulsing red edge warning while driving against the track.
+            val pulse = 0.55f + 0.45f * sin(snap.raceTimeMs / 160f)
+            paint.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.72f,
+                0, ((0x88 * pulse).toInt() shl 24) or 0xCC1100, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, paint); paint.shader = null
+        }
+        drawMinimap(c, w, h, snap)
+        if (snap.paused) { // frozen race under ui/ pause menu
+            paint.color = 0x66000000.toInt()
+            c.drawRect(0f, 0f, w, h, paint)
+        }
         if (graphicsSettings.postEffects) { // vignette
             paint.shader = RadialGradient(w / 2, h / 2, max(w, h) * 0.75f,
                 0, 0x66000000.toInt(), Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, w, h, paint); paint.shader = null
+        }
+    }
+
+    /** Top-right minimap: centerline loop + car dots (player ringed white).
+     *  Pure snapshot data, cheap enough for the medium tier every frame. */
+    private fun drawMinimap(c: Canvas, w: Float, h: Float, snap: RaceSnapshot) {
+        val line = snap.trackCenterline
+        if (line.size < 4) return
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (p in line) {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        val box = min(w, h) * 0.30f
+        val pad = box * 0.10f
+        val left = w - box - w * 0.02f; val top = h * 0.03f
+        paint.color = 0x55000000.toInt()
+        c.drawRoundRect(RectF(left, top, left + box, top + box), 14f, 14f, paint)
+        val scale = (box - pad * 2) / max(maxX - minX, maxY - minY).coerceAtLeast(1f)
+        fun mx(x: Float) = left + pad + (x - minX) * scale +
+            (box - pad * 2 - (maxX - minX) * scale) / 2f
+        fun my(y: Float) = top + box - pad - (y - minY) * scale -
+            (box - pad * 2 - (maxY - minY) * scale) / 2f
+        path.reset()
+        line.forEachIndexed { i, p ->
+            if (i == 0) path.moveTo(mx(p.x), my(p.y)) else path.lineTo(mx(p.x), my(p.y))
+        }
+        path.close()
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f
+        paint.color = 0xCCFFFFFF.toInt(); c.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        for (car in snap.cars) {
+            val cx = mx(car.position.x); val cy = my(car.position.y)
+            if (car.isPlayer) {
+                paint.color = 0xFFFFFFFF.toInt(); c.drawCircle(cx, cy, 6f, paint)
+                paint.color = 0xFFE63B2E.toInt(); c.drawCircle(cx, cy, 4f, paint)
+            } else {
+                paint.color = if (car.eliminated) 0xFF777777.toInt() else 0xFFBFD8FF.toInt()
+                c.drawCircle(cx, cy, 3.5f, paint)
+            }
         }
     }
 
@@ -240,9 +397,28 @@ class RaceRenderView @JvmOverloads constructor(
             path.lineTo(x + s * 0.18f, y - s * 0.12f); path.lineTo(x, y + s * 0.45f); path.close()
             c.drawPath(path, paint)
         }
-        if (car.drifting && gs.particles) {
-            paint.color = 0x55FFFFFF.toInt()
-            c.drawCircle(x - s * 0.4f, y, s * 0.22f, paint); c.drawCircle(x + s * 0.4f, y, s * 0.22f, paint)
+        if (car.offTrack && abs(car.forwardSpeed) > 4f && gs.particles) {
+            // Dust/dirt kicked up off the road, denser with speed.
+            val n = 2 + (abs(car.forwardSpeed) / 10f).toInt().coerceAtMost(4)
+            for (i in 0 until n) {
+                val alpha = 90 - i * 14
+                paint.color = (alpha shl 24) or 0xB08D57
+                val r = s * (0.14f + i * 0.05f)
+                c.drawCircle(x - s * 0.38f, y + i * s * 0.13f, r, paint)
+                c.drawCircle(x + s * 0.38f, y + i * s * 0.13f, r, paint)
+            }
+        }
+        if (car.driftIntensity > 0.15f && gs.particles && !car.offTrack) {
+            // Tire smoke scales with slide intensity, trails sideways.
+            val n = 2 + (car.driftIntensity * 4).toInt()
+            for (i in 0 until n) {
+                val back = i * s * 0.16f
+                val alpha = ((1f - i / (n + 1f)) * car.driftIntensity * 130).toInt()
+                paint.color = (alpha shl 24) or 0xE8E8E8
+                val r = s * (0.16f + i * 0.05f) * (0.6f + car.driftIntensity)
+                c.drawCircle(x - s * 0.4f, y + back * 0.4f, r, paint)
+                c.drawCircle(x + s * 0.4f, y + back * 0.4f, r, paint)
+            }
         }
         val skew = sin(rel) * s * 0.18f
         // Body, cabin, wheels, lights
