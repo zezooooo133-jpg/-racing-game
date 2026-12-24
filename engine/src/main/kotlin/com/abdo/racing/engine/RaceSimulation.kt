@@ -117,6 +117,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         p.body.drifting = false
         p.body.offTrack = false
         p.body.slipstream01 = 0f
+        p.body.spinRate = 0f
+        p.body.brakeLight01 = 0f
+        p.body.reverseLight = false
         p.wrongWay = false
         p.wrongWayWarned = false
         p.nearest = track.nearest(point)
@@ -297,6 +300,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     body.engineRpm01 += (target - body.engineRpm01) *
                         clamp(dt * 6f, 0f, 1f)
                     body.gear = 1
+                    // Held on the grid: brake lamps show the launch
+                    // hold (player's real pedal; AI hold theirs while
+                    // revving). No reverse lamp on the grid.
+                    body.brakeLight01 = if (racer.isPlayer)
+                        clamp(playerInput.brake, 0f, 1f) else 0.85f
+                    body.reverseLight = false
                 }
                 countdownLeft -= dt
                 val tick = kotlin.math.ceil(countdownLeft).toInt()
@@ -588,10 +597,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                         val away = (body.position - element.position).normalized()
                         body.velocity = body.velocity * TrackElements.BARREL_SPEED_KEEP +
                             away * TrackElements.BARREL_PUSH
-                        // Blast yaws the car toward the side it was pushed.
+                        // Blast yaws the car toward the side it was
+                        // pushed, as recoverable spin (not an instant
+                        // heading snap): counter-steer brings it back.
                         val side = away.dot(body.forward.perp())
-                        body.heading = wrapAngle(body.heading +
-                            (if (side >= 0f) 1f else -1f) * 0.35f)
+                        Collision.addSpin(body,
+                            (if (side >= 0f) 1f else -1f) * 0.9f)
                         addDamage(racer, 0.08f)
                         events += RaceEvent.BarrelExploded(racer.id, element.position)
                     }
@@ -676,6 +687,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     gear = racer.body.gear,
                     startQuality = racer.startQuality,
                     launching = racer.body.launchTimer > 0f,
+                    spinRate = racer.body.spinRate,
+                    // Lamps go dark once a car is out of the race
+                    // (finished/eliminated cruise), whatever its
+                    // last pedal input was.
+                    brakeLight01 = if (racer.finished || racer.eliminated)
+                        0f else racer.body.brakeLight01,
+                    reverseLight = !racer.finished && !racer.eliminated &&
+                        racer.body.reverseLight,
                 )
             },
             camera = camera.current(),

@@ -21,6 +21,15 @@ class CarBody(val spec: CarSpec) {
      *  runs (>1 perfect/good start bonus, <1 wheelspin/bogged). */
     var launchAccelMul: Float = 1f
     var launchTimer: Float = 0f
+    /** Yaw rate rad/s from off-center impacts (car-car, wall, barrel).
+     *  Decays in physics; counter-steering recovers faster. Capped so a
+     *  hit unsettles the car instead of spinning it forever. */
+    var spinRate: Float = 0f
+    /** Brake-light intensity 0..1, derived in physics from the actual
+     *  brake input each step (see [CarPhysics.step]); snapshot cue. */
+    var brakeLight01: Float = 0f
+    /** Reverse lamp on (really reversing / reverse input at a crawl). */
+    var reverseLight: Boolean = false
 
     val forward: Vec2 get() = Vec2.fromAngle(heading)
     val forwardSpeed: Float get() = velocity.dot(forward)
@@ -117,14 +126,24 @@ object CarPhysics {
         }
         car.heading = wrapAngle(
             car.heading + steer * spec.steerRate * steerAuthority *
-                (if (handbrake) 1.5f else 1f) * direction * dt
+                (if (handbrake) 1.5f else 1f) * direction * dt +
+                car.spinRate * dt
         )
+        // Impact spin bleeds off (~0.5s half-life); steering against the
+        // spin is the recovery skill and bleeds it about twice as fast,
+        // steering with it barely helps. Grip at speed also settles it.
+        if (car.spinRate != 0f) {
+            val counterSteer = steer * direction * car.spinRate < 0f
+            val decay = if (counterSteer) 3.2f else 1.6f
+            car.spinRate *= clamp(1f - decay * dt, 0f, 1f)
+            if (abs(car.spinRate) < 0.02f) car.spinRate = 0f
+        }
 
         // Grip: kill lateral velocity. Handbrake / low grip keeps the slide.
         val grip = (if (handbrake) spec.grip * 0.35f else spec.grip) * gripMul
         val lateralKeep = clamp(1f - grip * 9f * dt, 0f, 1f)
         vL *= lateralKeep
-        car.drifting = abs(vL) > 3.5f && speedAbs > 8f
+        car.drifting = (abs(vL) > 3.5f && speedAbs > 8f) || abs(car.spinRate) > 0.8f
         if (car.drifting) {
             car.nitroTank = (car.nitroTank + NITRO_REFILL_DRIFT * dt).coerceAtMost(1f)
             vF -= vF * 0.25f * dt // drift scrub
@@ -146,6 +165,19 @@ object CarPhysics {
         car.engineRpm01 = clamp(
             0.14f + inGear * 0.78f + throttle * 0.08f +
                 (if (car.nitroActive) 0.04f else 0f), 0f, 1f)
+
+        // Brake / reverse lamps from the actual input (player and AI
+        // feed the same PlayerInput, so both light up honestly).
+        // Braking forward, held at a standstill or creeping: the brake
+        // light tracks the pedal. As the held pedal turns into a real
+        // reverse the brake light fades out (gone by -3 m/s) and the
+        // reverse lamp takes over; it also lights the moment the pedal
+        // is in its reverse zone at a crawl (vF <= 0.5, where physics
+        // above accelerates backward instead of braking), and whenever
+        // the car is plainly rolling backward even off the pedal.
+        val reverseFade = clamp((-vF - 0.5f) / 2.5f, 0f, 1f)
+        car.brakeLight01 = brake * (1f - reverseFade)
+        car.reverseLight = vF < -0.5f || (brake > 0.05f && vF <= 0.5f)
 
         val newFwd = car.forward
         car.velocity = newFwd * vF + newFwd.perp() * vL

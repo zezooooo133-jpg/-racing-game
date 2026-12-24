@@ -9,9 +9,19 @@ import kotlin.math.hypot
  *  lengthMeters x widthMeters aligned to each heading, so long cars
  *  no longer overlap side-by-side or leave nose-to-tail gaps the way
  *  radius ~1.1m circles did, and a drifting car presents its real
- *  footprint. No angular response: headings are untouched, matching
- *  the old circle model (damage/sound read the hit, physics slides). */
+ *  footprint. Off-center impacts also yaw the car (spinRate, capped):
+ *  a rear-quarter tap turns the victim, a square hit does not. */
 object Collision {
+
+    /** rad/s of yaw per unit of impact torque (lever m x impulse m/s).
+     *  Tuned so a hard rear-quarter tap (~10 m/s closing, ~2m lever)
+     *  gives ~1.3 rad/s: a real unsettle, recoverable by counter-steer. */
+    private const val SPIN_PER_TORQUE = 0.07f
+    const val MAX_SPIN_RATE = 2.2f
+
+    fun addSpin(car: CarBody, delta: Float) {
+        car.spinRate = clamp(car.spinRate + delta, -MAX_SPIN_RATE, MAX_SPIN_RATE)
+    }
 
     data class WallHit(val impactSpeed: Float)
 
@@ -31,6 +41,15 @@ object Collision {
         val intoWall = car.velocity.dot(normal)
         var hit: WallHit? = null
         if (intoWall > 0f) {
+            // Angled nose/tail into the wall yaws the car back toward
+            // parallel; a parallel scrape (lever ~0) does not spin it.
+            if (intoWall > 2.5f) {
+                val along = car.forward.dot(nearest.tangent)
+                val lever = car.forward * (car.spec.lengthMeters * 0.5f *
+                    if (along >= 0f) 1f else -1f) +
+                    normal * (car.spec.widthMeters * 0.5f)
+                addSpin(car, lever.cross(normal * -intoWall) * SPIN_PER_TORQUE)
+            }
             // Slide along the wall. Speed loss only on a real impact, not
             // every step while scraping (that would pin the car at 120Hz).
             car.velocity -= normal * intoWall
@@ -107,6 +126,16 @@ object Collision {
                     val impulse = -(1f + restitution) * relVel / 2f
                     a.velocity -= normal * impulse
                     b.velocity += normal * impulse
+                    // Torque from the contact point (midpoint of the two
+                    // centers): square hits pass through the center and
+                    // do not spin; rear-quarter / door hits yaw both cars.
+                    if (-relVel > 2f) {
+                        val contact = (a.position + b.position) * 0.5f
+                        addSpin(a, (contact - a.position)
+                            .cross(normal * -impulse) * SPIN_PER_TORQUE)
+                        addSpin(b, (contact - b.position)
+                            .cross(normal * impulse) * SPIN_PER_TORQUE)
+                    }
                     if (-relVel > 3f) hits += CarHit(i, j, -relVel)
                 }
             }

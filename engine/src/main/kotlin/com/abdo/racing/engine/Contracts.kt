@@ -424,6 +424,20 @@ data class CarSnapshot(
     val startQuality: StartQuality = StartQuality.NONE,
     /** True while the launch bonus/wheelspin window is still acting. */
     val launching: Boolean = false,
+    /** Yaw rate rad/s from off-center impacts (0 = settled). Renderer
+     *  can lean/smoke by it; ui/ haptics scale with |spinRate|, and a
+     *  HUD "counter-steer" cue fits above ~0.8. */
+    val spinRate: Float = 0f,
+    /** Brake-light intensity 0..1 from the car's actual brake input
+     *  (player and AI alike): full while braking forward or held at a
+     *  standstill / creeping, fading out as the same input becomes a
+     *  fast reverse. Renderer glows the rear lamps by it; ui/ can
+     *  scale brake squeal / haptics. Off once finished/eliminated. */
+    val brakeLight01: Float = 0f,
+    /** Reverse lamp: the car is really reversing (forwardSpeed clearly
+     *  negative) or the brake input is in its reverse zone at a crawl.
+     *  Renderer draws the white lamp; ui/ can beep/haptic on entry. */
+    val reverseLight: Boolean = false,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */

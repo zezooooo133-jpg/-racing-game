@@ -1108,4 +1108,137 @@ class EngineTest {
             "AI field still racing: ${first.cars.map { it.forwardSpeed }}")
         assertEquals((1..6).toSet(), first.cars.map { it.positionInRace }.toSet())
     }
+
+    @Test
+    fun `off-center hits spin the car, square hits and scrapes do not`() {
+        // Rear-quarter tap: b runs into a's rear-left corner. a's nose
+        // should yaw right (negative), b gets the opposite small yaw.
+        val a = CarBody(CarCatalog.SPORT)
+        val b = CarBody(CarCatalog.SPORT)
+        a.position = Vec2(0f, 0f); a.velocity = Vec2(10f, 0f)
+        b.position = Vec2(-4.0f, 0.9f); b.velocity = Vec2(22f, 0f)
+        Collision.resolveCars(listOf(a, b))
+        assertTrue(a.spinRate < -0.2f, "rear-quarter tap yaws victim: ${a.spinRate}")
+        assertTrue(kotlin.math.abs(a.spinRate) <= Collision.MAX_SPIN_RATE)
+        // Square nose-to-tail: impulse through both centers, no spin.
+        val c = CarBody(CarCatalog.SPORT)
+        val d = CarBody(CarCatalog.SPORT)
+        c.position = Vec2(0f, 0f); c.velocity = Vec2(10f, 0f)
+        d.position = Vec2(-4.2f, 0f); d.velocity = Vec2(24f, 0f)
+        Collision.resolveCars(listOf(c, d))
+        assertTrue(kotlin.math.abs(c.spinRate) < 0.05f,
+            "square hit does not spin: ${c.spinRate}")
+        assertTrue(kotlin.math.abs(d.spinRate) < 0.05f)
+        // Spin decays, and counter-steering recovers about twice as fast.
+        fun spinAfter(steer: Float): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = Vec2(20f, 0f); car.spinRate = 1.5f
+            repeat(60) {
+                CarPhysics.step(car, PlayerInput(throttle = 1f, steer = steer), 1f / 120f)
+            }
+            return car.spinRate
+        }
+        val passive = spinAfter(0f)
+        val counter = spinAfter(-1f)
+        assertTrue(passive in 0.2f..1.0f, "spin bleeds off: $passive")
+        assertTrue(counter < passive * 0.7f,
+            "counter-steer recovers faster: $counter vs $passive")
+        // Snapshot exposes it for HUD/render/haptics.
+        val engine = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 0,
+            countdownSeconds = 0f, seed = 7L))
+        repeat(30) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertEquals(0f, engine.snapshot().player.spinRate, 0.001f)
+    }
+
+    @Test
+    fun `brake light tracks the pedal while moving forward`() {
+        // On the grid the held brake shows (launch hold), no reverse.
+        val grid = RaceEngine.create(RaceConfig(
+            mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+            opponentCount = 3, countdownSeconds = 3f, seed = 5L))
+        repeat(30) { grid.step(1f / 60f, PlayerInput(throttle = 0.7f, brake = 1f)) }
+        val gridSnap = grid.snapshot()
+        assertEquals(RacePhase.COUNTDOWN, gridSnap.phase)
+        assertTrue(gridSnap.player.brakeLight01 > 0.9f,
+            "held brake lights on the grid: ${gridSnap.player.brakeLight01}")
+        assertTrue(!gridSnap.player.reverseLight)
+        assertTrue(gridSnap.cars.filter { !it.isPlayer }
+            .all { it.brakeLight01 > 0.5f && !it.reverseLight },
+            "AI hold their brakes while revving")
+
+        // Racing: build speed, then brake hard and part-way. The lamp
+        // is analog — it follows the pedal, not just on/off.
+        val engine = RaceEngine.create(RaceConfig(
+            mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+            countdownSeconds = 0f, laps = 99))
+        repeat(60 * 5) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertTrue(engine.snapshot().player.forwardSpeed > 20f)
+        assertEquals(0f, engine.snapshot().player.brakeLight01, 0.001f,
+            "no pedal, no brake light")
+        repeat(30) { engine.step(1f / 60f, PlayerInput(brake = 1f)) }
+        var player = engine.snapshot().player
+        assertTrue(player.forwardSpeed > 5f, "still moving forward: ${player.forwardSpeed}")
+        assertTrue(player.brakeLight01 > 0.9f,
+            "full brake, full light: ${player.brakeLight01}")
+        assertTrue(!player.reverseLight, "no reverse lamp while braking forward")
+        repeat(30) { engine.step(1f / 60f, PlayerInput(brake = 0.4f)) }
+        player = engine.snapshot().player
+        assertEquals(0.4f, player.brakeLight01, 0.05f,
+            "part pedal, part light")
+        assertTrue(!player.reverseLight)
+    }
+
+    @Test
+    fun `reverse light takes over when really reversing`() {
+        val engine = RaceEngine.create(RaceConfig(
+            mode = RaceMode.TIME_TRIAL, track = TrackCatalog.OVAL,
+            countdownSeconds = 0f, laps = 99))
+        // One step to go green, then hold the brake: standstill hold
+        // becomes a real reverse.
+        repeat(10) { engine.step(1f / 60f, PlayerInput()) }
+        repeat(60 * 3) { engine.step(1f / 60f, PlayerInput(brake = 1f)) }
+        val player = engine.snapshot().player
+        assertTrue(player.forwardSpeed < -3f,
+            "really reversing: ${player.forwardSpeed}")
+        assertTrue(player.reverseLight, "reverse lamp on")
+        assertTrue(player.brakeLight01 < 0.1f,
+            "brake light faded out in fast reverse: ${player.brakeLight01}")
+        // Physics level: rolling backward off the pedal still lights
+        // the reverse lamp, and braking forward again kills it.
+        val car = CarBody(CarCatalog.SPORT)
+        car.velocity = Vec2(-6f, 0f)
+        CarPhysics.step(car, PlayerInput(), 1f / 120f)
+        assertTrue(car.reverseLight && car.brakeLight01 == 0f)
+        car.velocity = Vec2(20f, 0f)
+        CarPhysics.step(car, PlayerInput(brake = 0.8f), 1f / 120f)
+        assertTrue(!car.reverseLight && car.brakeLight01 > 0.7f)
+    }
+
+    @Test
+    fun `ai brake lights fire for corners and never reverse at speed`() {
+        val engine = RaceEngine.create(RaceConfig(
+            mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+            opponentCount = 5, countdownSeconds = 0f, laps = 99,
+            seed = 42L))
+        var sawAiBraking = false
+        // 60 simulated seconds, sampled every 0.1s.
+        repeat(600) {
+            engine.step(0.1f, PlayerInput(throttle = 0.8f))
+            for (car in engine.snapshot().cars) {
+                assertTrue(car.brakeLight01 in 0f..1f,
+                    "lamp intensity in range: ${car.brakeLight01}")
+                if (car.forwardSpeed > 1f) {
+                    assertTrue(!car.reverseLight,
+                        "no reverse lamp at forward speed ${car.forwardSpeed}")
+                }
+                if (!car.isPlayer && car.brakeLight01 > 0.25f &&
+                    car.forwardSpeed > 5f && !car.reverseLight) {
+                    sawAiBraking = true
+                }
+            }
+        }
+        assertTrue(sawAiBraking,
+            "AI brake lights fire braking for corners at speed")
+    }
 }

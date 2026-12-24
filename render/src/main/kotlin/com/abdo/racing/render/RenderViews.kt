@@ -475,6 +475,33 @@ class RaceRenderView @JvmOverloads constructor(
             }
         }
         val skew = sin(rel) * s * 0.18f
+        // Brake / reverse lamp glow behind the rear face. Rear
+        // visibility follows the relative heading: full when the car
+        // drives away from the camera, a faint halo spilling around
+        // the body when it faces us and the rear is hidden. Layered
+        // alpha circles only — no shader allocation per car.
+        val rearVisible = ((cos(rel) + 0.35f) / 1.35f).coerceIn(0.12f, 1f)
+        val lampY = y - s * 0.22f
+        if (car.brakeLight01 > 0.03f) {
+            val glowR = s * (0.17f + 0.24f * car.brakeLight01)
+            for (sideSign in floatArrayOf(-1f, 1f)) {
+                val lx = x + sideSign * s * 0.34f + skew
+                for (layer in 0..2) {
+                    val alpha = (car.brakeLight01 * rearVisible *
+                        (46 - layer * 13)).toInt().coerceIn(0, 255)
+                    paint.color = (alpha shl 24) or 0xFF2211
+                    c.drawCircle(lx, lampY + s * 0.03f,
+                        glowR * (1f - layer * 0.28f), paint)
+                }
+            }
+        }
+        if (car.reverseLight) {
+            for (sideSign in floatArrayOf(-1f, 1f)) {
+                val lx = x + sideSign * s * 0.16f + skew
+                paint.color = ((rearVisible * 70).toInt() shl 24) or 0xFFFFFF
+                c.drawCircle(lx, lampY + s * 0.02f, s * 0.13f, paint)
+            }
+        }
         // Body, cabin, wheels, lights
         paint.color = base
         c.drawRoundRect(RectF(x - s * 0.5f + skew, y - s * 0.42f, x + s * 0.5f + skew, y), s * 0.12f, s * 0.12f, paint)
@@ -501,6 +528,26 @@ class RaceRenderView @JvmOverloads constructor(
         paint.color = 0xFFFFE9A8.toInt()
         c.drawCircle(x - s * 0.34f + skew, y - s * 0.22f, s * 0.06f, paint)
         c.drawCircle(x + s * 0.34f + skew, y - s * 0.22f, s * 0.06f, paint)
+        // Lamp cores on the rear face, over the base lamps: bright
+        // red scaled by brake intensity, small white reverse lamps
+        // inboard of them. Alpha follows rear visibility (above).
+        if (car.brakeLight01 > 0.03f) {
+            val alpha = (car.brakeLight01 * rearVisible * 255).toInt()
+                .coerceIn(0, 255)
+            paint.color = (alpha shl 24) or 0xFF2A18
+            val r = s * (0.055f + 0.045f * car.brakeLight01)
+            c.drawCircle(x - s * 0.34f + skew, lampY, r, paint)
+            c.drawCircle(x + s * 0.34f + skew, lampY, r, paint)
+            paint.color = ((alpha * 0.85f).toInt() shl 24) or 0xFFD9C9
+            c.drawCircle(x - s * 0.34f + skew, lampY, r * 0.45f, paint)
+            c.drawCircle(x + s * 0.34f + skew, lampY, r * 0.45f, paint)
+        }
+        if (car.reverseLight) {
+            val alpha = (rearVisible * 255).toInt().coerceIn(0, 255)
+            paint.color = (alpha shl 24) or 0xFFFFFF
+            c.drawCircle(x - s * 0.16f + skew, lampY, s * 0.045f, paint)
+            c.drawCircle(x + s * 0.16f + skew, lampY, s * 0.045f, paint)
+        }
         if (gs.reflectionMode == ReflectionMode.CUBEMAP) {
             paint.color = 0x33FFFFFF.toInt()
             c.drawRoundRect(RectF(x - s * 0.5f + skew, y - s * 0.42f, x + s * 0.5f + skew, y - s * 0.30f), s * 0.1f, s * 0.1f, paint)
