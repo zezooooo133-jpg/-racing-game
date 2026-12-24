@@ -67,6 +67,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var lastCollisionCountMs = Long.MIN_VALUE / 2
         var nitroSeconds = 0f
         var offTrackSeconds = 0f
+        // Tire-wear thresholds already announced (50% / 80%), so
+        // RaceEvent.TireWorn fires once per car per threshold.
+        var tireWornAnnounced = 0
     }
 
     private val track = Track(config.track)
@@ -368,13 +371,21 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
         updateSlipstream(dt)
         for (racer in racers) {
+            // Finished/eliminated cars cruise out of the race; their
+            // tires freeze with their telemetry.
+            racer.body.tireWearFrozen = racer.finished || racer.eliminated
             val input = when {
                 racer.finished || racer.eliminated ->
                     PlayerInput(throttle = 0.35f) // cool-down cruise, out of the race
                 racer.isPlayer -> playerInput
                 else -> racer.ai!!.drive(
                     racer.body, racer.nearest!!, track, bodies,
-                    playerTotal, racer.totalProgress, dt, gripMultiplier,
+                    playerTotal, racer.totalProgress, dt,
+                    // AI brakes for its own worn tires too, not just
+                    // the weather/surface (physics composes the same
+                    // wear factor into the actual grip).
+                    gripMultiplier *
+                        TireWear.gripMultiplier(racer.body.tireWear01),
                 )
             }
             CarPhysics.step(
@@ -382,6 +393,16 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 gripMultiplier = gripMultiplier,
                 dragMultiplier = config.surface.dragMultiplier,
             )
+            // One-shot wear warnings at 50% / 80%, once per car.
+            while (racer.tireWornAnnounced < TireWear.THRESHOLDS.size &&
+                racer.body.tireWear01 >=
+                    TireWear.THRESHOLDS[racer.tireWornAnnounced]
+            ) {
+                events += RaceEvent.TireWorn(
+                    racer.id,
+                    TireWear.THRESHOLDS[racer.tireWornAnnounced])
+                racer.tireWornAnnounced += 1
+            }
         }
 
         // Track interaction + progress.
@@ -876,6 +897,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     collisionCount = racer.collisionCount,
                     nitroTimeMs = (racer.nitroSeconds * 1000f).toLong(),
                     offTrackTimeMs = (racer.offTrackSeconds * 1000f).toLong(),
+                    tireWear01 = racer.body.tireWear01,
                 )
             },
             camera = camera.current(),

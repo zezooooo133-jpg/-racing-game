@@ -516,6 +516,16 @@ data class CarSnapshot(
     val nitroTimeMs: Long = 0L,
     /** Time spent off the road this race, ms. */
     val offTrackTimeMs: Long = 0L,
+    /** Tire wear 0..1 (0 = fresh, 1 = fully worn). Grows while
+     *  racing — fastest drifting/sliding, extra under hard braking
+     *  at speed, wheelspin and off-track running — and really costs
+     *  grip: the physics grip multiplier falls smoothly from 1.0 at
+     *  fresh toward ~0.82 at full wear, composing with weather and
+     *  surface, for player and AI alike. Zero on the grid, frozen
+     *  once finished/eliminated, reset on restart. HUD: show it as
+     *  a tire bar/percentage (green -> amber -> red); the one-shot
+     *  [RaceEvent.TireWorn] warnings fire at 50% and 80%. */
+    val tireWear01: Float = 0f,
 ) {
     /** True while the car has hit nothing and stayed on the road. */
     val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L
@@ -681,6 +691,12 @@ sealed interface RaceEvent {
      *  can sting the leader's). Fires once per car; a 1-lap race fires
      *  it at the green light. Never in ELIMINATION. */
     data class FinalLap(val carId: Int) : RaceEvent
+    /** A car's tires crossed a wear threshold: fires once per car at
+     *  50% wear and once at 80% ([wear01] is the threshold crossed,
+     *  0.5f / 0.8f). ui/ banners/warns the player ("الإطارات
+     *  بتتاكل" / "الإطارات خلصت تقريبًا") and can sting AI cars;
+     *  the live value is [CarSnapshot.tireWear01] for the HUD bar. */
+    data class TireWorn(val carId: Int, val wear01: Float) : RaceEvent
 }
 
 /**

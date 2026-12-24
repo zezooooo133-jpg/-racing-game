@@ -30,10 +30,81 @@ class CarBody(val spec: CarSpec) {
     var brakeLight01: Float = 0f
     /** Reverse lamp on (really reversing / reverse input at a crawl). */
     var reverseLight: Boolean = false
+    /** Tire wear 0..1, accumulated in [CarPhysics.step] from the
+     *  simulated state only (deterministic / replay-safe) and fed
+     *  back into grip via [TireWear.gripMultiplier]. Fresh (0) on
+     *  the grid; a new CarBody per restart resets it. */
+    var tireWear01: Float = 0f
+    /** Set by the simulation once the car is finished/eliminated:
+     *  the cool-down cruise must not wear the tires further. */
+    var tireWearFrozen: Boolean = false
 
     val forward: Vec2 get() = Vec2.fromAngle(heading)
     val forwardSpeed: Float get() = velocity.dot(forward)
     val lateralSpeed: Float get() = velocity.dot(forward.perp())
+}
+
+/**
+ * Tire wear model: how fast tires wear and what worn tires cost.
+ *
+ * Tuning: clean driving wears by distance (~6.5e-5 per meter, so a
+ * clean 3-lap race of ~3km lands around 20-30% once cornering and
+ * braking add their share — noticeable, not punishing), while a
+ * sustained full slide adds ~0.018/s on top, several times the clean
+ * rate, so constant drifting eats the tires within a couple of
+ * minutes. Hard braking at speed, wheelspin (full throttle at a
+ * crawl) and off-track running each add their own smaller term.
+ * Grip falls linearly with wear to 0.82 at fully worn; the
+ * multiplier composes with weather/surface/wetness in
+ * [CarPhysics.step] and in the AI's corner-speed estimate.
+ */
+object TireWear {
+    /** Wear thresholds that fire [RaceEvent.TireWorn], once each. */
+    val THRESHOLDS = floatArrayOf(0.5f, 0.8f)
+
+    /** Grip multiplier for [wear01]: 1.0 fresh -> ~0.82 fully worn. */
+    fun gripMultiplier(wear01: Float): Float =
+        1f - 0.18f * clamp(wear01, 0f, 1f)
+
+    /**
+     * Wear gained per second in the given state. Pure function of
+     * simulated state + input, so replays wear identically.
+     * @param forwardSpeed signed m/s, @param lateralSpeed signed m/s.
+     */
+    fun ratePerSecond(
+        forwardSpeed: Float, lateralSpeed: Float, input: PlayerInput,
+        offTrack: Boolean,
+    ): Float {
+        val speed = abs(forwardSpeed)
+        // Rolling wear by distance/speed.
+        var rate = speed * 0.000065f
+        // Cornering load: steering hard at speed scrubs the fronts.
+        rate += abs(clamp(input.steer, -1f, 1f)) *
+            clamp(speed / 40f, 0f, 1f) * 0.0008f
+        // Sliding/drifting is by far the fastest wear.
+        val slide01 = clamp((abs(lateralSpeed) - 1f) / 11f, 0f, 1f)
+        rate += slide01 * 0.018f
+        if (input.handbrake && speed > 4f) {
+            rate += clamp(speed / 40f, 0f, 1f) * 0.004f
+        }
+        // Hard braking at speed flat-spots the tires.
+        val brake = clamp(input.brake, 0f, 1f)
+        if (brake > 0.6f && forwardSpeed > 15f) {
+            rate += (brake - 0.6f) / 0.4f *
+                clamp(forwardSpeed / 40f, 0f, 1f) * 0.0035f
+        }
+        // Wheelspin: full throttle at a crawl spins rubber away.
+        val throttle = clamp(input.throttle, 0f, 1f)
+        if (throttle > 0.85f && forwardSpeed in -1f..8f) {
+            rate += (throttle - 0.85f) / 0.15f *
+                (1f - clamp(forwardSpeed, 0f, 8f) / 8f) * 0.004f
+        }
+        // Gravel/grass/dirt off the road chews tires too.
+        if (offTrack && speed > 3f) {
+            rate += clamp(speed / 25f, 0f, 1f) * 0.0025f
+        }
+        return rate
+    }
 }
 
 /**
@@ -50,14 +121,18 @@ object CarPhysics {
 
     /**
      * @param gripMultiplier weather x surface grip (1 = dry asphalt).
-     *   Scales lateral grip, braking and acceleration traction.
+     *   Scales lateral grip, braking and acceleration traction. Tire
+     *   wear composes on top of it here, so every caller (player and
+     *   AI alike) feels worn tires without passing anything extra.
      * @param dragMultiplier surface rolling drag (dirt/gravel > 1).
      */
     fun step(
         car: CarBody, input: PlayerInput, dt: Float,
         gripMultiplier: Float = 1f, dragMultiplier: Float = 1f,
     ) {
-        val gripMul = clamp(gripMultiplier, 0.3f, 1.2f)
+        val gripMul = clamp(
+            gripMultiplier * TireWear.gripMultiplier(car.tireWear01),
+            0.3f, 1.2f)
         val spec = car.spec
         val fwd = car.forward
         val right = fwd.perp() // left actually; naming: lateral axis
@@ -178,6 +253,16 @@ object CarPhysics {
         val reverseFade = clamp((-vF - 0.5f) / 2.5f, 0f, 1f)
         car.brakeLight01 = brake * (1f - reverseFade)
         car.reverseLight = vF < -0.5f || (brake > 0.05f && vF <= 0.5f)
+
+        // Tire wear from this step's final state (slide, braking,
+        // wheelspin, off-track all read the values physics just
+        // produced). Capped at 1; frozen cars (finished/eliminated
+        // cool-down cruise) wear no further. The simulation turns
+        // threshold crossings into RaceEvent.TireWorn.
+        if (!car.tireWearFrozen && car.tireWear01 < 1f) {
+            car.tireWear01 = (car.tireWear01 + TireWear.ratePerSecond(
+                vF, vL, input, car.offTrack) * dt).coerceAtMost(1f)
+        }
 
         val newFwd = car.forward
         car.velocity = newFwd * vF + newFwd.perp() * vL

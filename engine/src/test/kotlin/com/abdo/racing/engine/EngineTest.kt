@@ -1607,4 +1607,187 @@ class EngineTest {
                 "distinct metrics week $week")
         }
     }
+
+    @Test
+    fun `tire wear is zero on the grid accumulates racing and resets`() {
+        // Countdown revs do not wear tires, for anyone.
+        val grid = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 3,
+            laps = 3, countdownSeconds = 3f, seed = 5L))
+        repeat(60 * 2) { grid.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertEquals(RacePhase.COUNTDOWN, grid.snapshot().phase)
+        assertTrue(grid.snapshot().cars.all { it.tireWear01 == 0f },
+            "zero wear on the grid")
+
+        // Racing: player and AI alike accumulate, bounded by 1.
+        val engine = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 3,
+            laps = 99, countdownSeconds = 0f, seed = 5L))
+        repeat(60 * 45) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val snap = engine.snapshot()
+        assertTrue(snap.player.tireWear01 > 0.02f,
+            "player wear accumulates: ${snap.player.tireWear01}")
+        assertTrue(snap.cars.filter { !it.isPlayer }
+            .all { it.tireWear01 > 0.02f },
+            "AI wear accumulates too: ${snap.cars.map { it.tireWear01 }}")
+        assertTrue(snap.cars.all { it.tireWear01 in 0f..1f })
+        // Restart = fresh tires for the whole field.
+        engine.restart()
+        assertTrue(engine.snapshot().cars.all { it.tireWear01 == 0f },
+            "restart resets wear")
+    }
+
+    @Test
+    fun `drifting wears tires several times faster than clean cruising`() {
+        // Same 20 seconds of physics: clean cruising vs a sustained
+        // handbrake slide.
+        fun wearAfter(drift: Boolean): Float {
+            val car = CarBody(if (drift) CarCatalog.DRIFT else CarCatalog.SPORT)
+            car.velocity = if (drift) Vec2(25f, 10f) else Vec2(30f, 0f)
+            repeat(120 * 20) {
+                CarPhysics.step(car, if (drift)
+                    PlayerInput(throttle = 1f, steer = 1f, handbrake = true)
+                else PlayerInput(throttle = 0.6f), 1f / 120f)
+            }
+            return car.tireWear01
+        }
+        val clean = wearAfter(false)
+        val drift = wearAfter(true)
+        assertTrue(clean in 0.01f..0.12f, "clean wear is gentle: $clean")
+        assertTrue(drift > clean * 2.5f,
+            "drifting wears several times faster: drift=$drift clean=$clean")
+
+        // Every abuse term really adds wear on top of rolling.
+        val rolling = TireWear.ratePerSecond(
+            30f, 0f, PlayerInput(throttle = 1f), offTrack = false)
+        assertTrue(TireWear.ratePerSecond(
+            25f, 12f, PlayerInput(throttle = 1f, handbrake = true),
+            offTrack = false) > rolling * 4f, "slide term dominates")
+        assertTrue(TireWear.ratePerSecond(
+            40f, 0f, PlayerInput(brake = 1f), offTrack = false) >
+            TireWear.ratePerSecond(
+                40f, 0f, PlayerInput(), offTrack = false),
+            "hard braking at speed adds wear")
+        assertTrue(TireWear.ratePerSecond(
+            2f, 0f, PlayerInput(throttle = 1f), offTrack = false) >
+            TireWear.ratePerSecond(
+                2f, 0f, PlayerInput(throttle = 0.5f), offTrack = false) * 4f,
+            "wheelspin at a crawl adds wear")
+        assertTrue(TireWear.ratePerSecond(
+            25f, 0f, PlayerInput(throttle = 1f), offTrack = true) >
+            TireWear.ratePerSecond(
+                25f, 0f, PlayerInput(throttle = 1f), offTrack = false) * 2f,
+            "off-track running adds wear")
+    }
+
+    @Test
+    fun `wear caps at one and worn tires really lose grip`() {
+        // Multiplier curve: 1.0 fresh, ~0.91 half-worn, ~0.82 spent,
+        // monotonic, and clamped outside 0..1.
+        assertEquals(1f, TireWear.gripMultiplier(0f), 0.001f)
+        assertEquals(0.91f, TireWear.gripMultiplier(0.5f), 0.001f)
+        assertEquals(0.82f, TireWear.gripMultiplier(1f), 0.001f)
+        assertEquals(0.82f, TireWear.gripMultiplier(2f), 0.001f)
+        assertTrue(TireWear.gripMultiplier(0.25f) >
+            TireWear.gripMultiplier(0.75f))
+
+        // Cap: a spent tire sliding forever stays at exactly 1.
+        val spent = CarBody(CarCatalog.DRIFT)
+        spent.tireWear01 = 0.999f
+        spent.velocity = Vec2(25f, 12f)
+        repeat(120 * 30) {
+            CarPhysics.step(spent,
+                PlayerInput(throttle = 1f, steer = 1f, handbrake = true),
+                1f / 120f)
+        }
+        assertEquals(1f, spent.tireWear01, 0.0001f, "wear caps at 1")
+
+        // Handling: same slide, worn tires keep more lateral speed
+        // (less grip) and brake longer — composing with the weather
+        // multiplier the caller passes, not replacing it.
+        fun lateralAfter(wear: Float, grip: Float = 1f): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.tireWear01 = wear
+            car.velocity = Vec2(20f, 8f)
+            repeat(30) {
+                CarPhysics.step(car, PlayerInput(throttle = 0.5f),
+                    1f / 120f, gripMultiplier = grip)
+            }
+            return kotlin.math.abs(car.lateralSpeed)
+        }
+        assertTrue(lateralAfter(1f) > lateralAfter(0f),
+            "worn tires slide more: ${lateralAfter(1f)} vs ${lateralAfter(0f)}")
+        assertTrue(lateralAfter(1f, Weather.RAIN.gripMultiplier) >
+            lateralAfter(1f),
+            "wear composes with rain grip")
+        fun speedAfterBraking(wear: Float): Float {
+            val car = CarBody(CarCatalog.SPORT)
+            car.tireWear01 = wear
+            car.velocity = Vec2(40f, 0f)
+            repeat(60) {
+                CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f)
+            }
+            return car.forwardSpeed
+        }
+        assertTrue(speedAfterBraking(1f) > speedAfterBraking(0f),
+            "worn tires brake longer")
+    }
+
+    @Test
+    fun `tire worn warnings fire once each at fifty and eighty percent`() {
+        // Solo drift car, alternating full-lock handbrake slides
+        // until both thresholds cross (bounded; wear is monotonic).
+        val engine = RaceEngine.create(RaceConfig(
+            mode = RaceMode.DRIFT, playerCar = CarCatalog.DRIFT,
+            laps = 99, countdownSeconds = 0f))
+        val worn = mutableListOf<RaceEvent.TireWorn>()
+        var second = 0
+        while (worn.size < 2 && second < 360) {
+            val steer = if (second % 4 < 2) 1f else -1f
+            repeat(60) {
+                engine.step(1f / 60f, PlayerInput(
+                    steer = steer, throttle = 1f, handbrake = true))
+            }
+            worn += engine.drainEvents()
+                .filterIsInstance<RaceEvent.TireWorn>()
+            second += 1
+        }
+        val player = engine.snapshot().player
+        assertTrue(player.tireWear01 >= 0.8f,
+            "constant drifting reaches 80% wear: ${player.tireWear01} " +
+                "after ${second}s")
+        assertEquals(listOf(0.5f, 0.8f), worn.map { it.wear01 },
+            "one warning per threshold, in order")
+        assertTrue(worn.all { it.carId == player.id })
+        // More drifting never re-fires a crossed threshold.
+        repeat(60 * 20) {
+            engine.step(1f / 60f, PlayerInput(
+                steer = 1f, throttle = 1f, handbrake = true))
+        }
+        assertTrue(engine.drainEvents()
+            .none { it is RaceEvent.TireWorn },
+            "threshold warnings do not repeat")
+    }
+
+    @Test
+    fun `tire wear freezes once a car finishes`() {
+        // Player parked; the AI finishes its 1-lap race and cruises.
+        val race = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 1, laps = 1,
+            countdownSeconds = 0f, seed = 42L))
+        var ai = race.snapshot().cars.first { !it.isPlayer }
+        repeat(60 * 180) {
+            race.step(1f / 60f, PlayerInput())
+            ai = race.snapshot().cars.first { !it.isPlayer }
+            if (ai.finished) return@repeat
+        }
+        assertTrue(ai.finished, "AI finished the 1-lap race")
+        assertTrue(ai.tireWear01 > 0.02f,
+            "AI wore its tires racing: ${ai.tireWear01}")
+        val frozenWear = ai.tireWear01
+        repeat(60 * 20) { race.step(1f / 60f, PlayerInput()) }
+        assertEquals(frozenWear,
+            race.snapshot().cars.first { !it.isPlayer }.tireWear01,
+            "finished wear is frozen through the cool-down cruise")
+    }
 }

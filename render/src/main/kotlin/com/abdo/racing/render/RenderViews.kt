@@ -408,6 +408,32 @@ class RaceRenderView @JvmOverloads constructor(
                 c.drawCircle(cx, cy, 3.5f, paint)
             }
         }
+        // Player tire-wear bar under the minimap (the renderer's one
+        // HUD-ish corner; ui/ owns any labelled HUD version). Two
+        // rects, no text: green fresh -> amber -> red worn, with
+        // ticks at the 50%/80% TireWorn warning thresholds.
+        val wear = (snap.cars.firstOrNull { it.isPlayer }
+            ?.tireWear01 ?: 0f).coerceIn(0f, 1f)
+        val barTop = top + box + h * 0.012f
+        val barH = max(4f, h * 0.014f)
+        paint.color = 0x55000000.toInt()
+        c.drawRoundRect(RectF(left, barTop, left + box, barTop + barH),
+            barH / 2, barH / 2, paint)
+        if (wear > 0.005f) {
+            paint.color = when {
+                wear >= 0.8f -> 0xFFE63B2E.toInt()
+                wear >= 0.5f -> 0xFFF2B705.toInt()
+                else -> 0xFF2EB872.toInt()
+            }
+            c.drawRoundRect(
+                RectF(left, barTop, left + box * wear, barTop + barH),
+                barH / 2, barH / 2, paint)
+        }
+        paint.color = 0xAAFFFFFF.toInt()
+        for (tick in floatArrayOf(0.5f, 0.8f)) {
+            val tx = left + box * tick
+            c.drawRect(tx - 1f, barTop, tx + 1f, barTop + barH, paint)
+        }
     }
 
     private fun drawCar(c: Canvas, x: Float, y: Float, s: Float, rel: Float,
@@ -475,13 +501,21 @@ class RaceRenderView @JvmOverloads constructor(
             }
         }
         if (car.driftIntensity > 0.15f && gs.particles && !car.offTrack) {
-            // Tire smoke scales with slide intensity, trails sideways.
-            val n = 2 + (car.driftIntensity * 4).toInt()
+            // Tire smoke scales with slide intensity and trails
+            // sideways; worn tires smoke denser and darker (more,
+            // bigger, greyer puffs), so wear reads at a glance on
+            // every car. Same cheap alpha circles, no per-car shader.
+            val wear = car.tireWear01.coerceIn(0f, 1f)
+            val n = 2 + (car.driftIntensity * 4).toInt() + (wear * 3).toInt()
+            val grey = (0xE8 - wear * 0x78).toInt().coerceIn(0, 255)
+            val smokeRgb = (grey shl 16) or (grey shl 8) or grey
             for (i in 0 until n) {
                 val back = i * s * 0.16f
-                val alpha = ((1f - i / (n + 1f)) * car.driftIntensity * 130).toInt()
-                paint.color = (alpha shl 24) or 0xE8E8E8
-                val r = s * (0.16f + i * 0.05f) * (0.6f + car.driftIntensity)
+                val alpha = ((1f - i / (n + 1f)) * car.driftIntensity *
+                    (130 + wear * 80)).toInt().coerceIn(0, 255)
+                paint.color = (alpha shl 24) or smokeRgb
+                val r = s * (0.16f + i * 0.05f) *
+                    (0.6f + car.driftIntensity) * (1f + wear * 0.35f)
                 c.drawCircle(x - s * 0.4f, y + back * 0.4f, r, paint)
                 c.drawCircle(x + s * 0.4f, y + back * 0.4f, r, paint)
             }
