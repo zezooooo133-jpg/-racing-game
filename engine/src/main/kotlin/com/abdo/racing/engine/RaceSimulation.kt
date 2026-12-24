@@ -59,6 +59,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var styleScore = 0L
         var overtakes = 0
         var nearMisses = 0
+        // Race telemetry (results screen + lifetime stats): frozen
+        // once finished/eliminated, zero through the countdown.
+        var topSpeed = 0f
+        var distanceMeters = 0f
+        var collisionCount = 0
+        var lastCollisionCountMs = Long.MIN_VALUE / 2
+        var nitroSeconds = 0f
+        var offTrackSeconds = 0f
     }
 
     private val track = Track(config.track)
@@ -383,12 +391,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             racer.body.offTrack = abs(nearest.lateral) > track.halfWidth
             Collision.resolveWall(racer.body, nearest, track.halfWidth)?.let { hit ->
                 addDamage(racer, (hit.impactSpeed - 2.5f) / 80f)
+                countCollision(racer)
                 events += RaceEvent.Collision(racer.id, hit.impactSpeed, withWall = true,
                     position = racer.body.position)
             }
             updateProgress(racer, nearest)
         }
 
+        updateTelemetry(dt)
         updateTrackElements()
         updateDriftScoring(dt)
         if (config.mode == RaceMode.ELIMINATION && phase == RacePhase.RACING) {
@@ -398,8 +408,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
 
         for (hit in Collision.resolveCars(bodies)) {
             // resolveCars indexes bodies in racer order, ids match slots.
-            racers.getOrNull(hit.aId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
-            racers.getOrNull(hit.bId)?.let { addDamage(it, (hit.impactSpeed - 3f) / 100f) }
+            racers.getOrNull(hit.aId)?.let {
+                addDamage(it, (hit.impactSpeed - 3f) / 100f); countCollision(it)
+            }
+            racers.getOrNull(hit.bId)?.let {
+                addDamage(it, (hit.impactSpeed - 3f) / 100f); countCollision(it)
+            }
             val mid = (bodies[hit.aId].position + bodies[hit.bId].position) * 0.5f
             events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false, position = mid)
             events += RaceEvent.Collision(hit.bId, hit.impactSpeed, withWall = false, position = mid)
@@ -718,11 +732,42 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                         Collision.addSpin(body,
                             (if (side >= 0f) 1f else -1f) * 0.9f)
                         addDamage(racer, 0.08f)
+                        countCollision(racer)
                         events += RaceEvent.BarrelExploded(racer.id, element.position)
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Per-car race telemetry for the results screen and lifetime
+     * stats: odometer distance, top speed, nitro / off-track time.
+     * Racing only and frozen once a car finishes or is eliminated,
+     * so the cool-down cruise never inflates the summary.
+     */
+    private fun updateTelemetry(dt: Float) {
+        if (phase != RacePhase.RACING) return
+        for (racer in racers) {
+            if (racer.finished || racer.eliminated) continue
+            val body = racer.body
+            racer.distanceMeters += body.velocity.length() * dt
+            if (body.forwardSpeed > racer.topSpeed) {
+                racer.topSpeed = body.forwardSpeed
+            }
+            if (body.nitroActive) racer.nitroSeconds += dt
+            if (body.offTrack) racer.offTrackSeconds += dt
+        }
+    }
+
+    /** One counted collision per contact: a 0.5s per-car cooldown
+     *  keeps a long scrape / pack rub from counting every step. */
+    private fun countCollision(racer: Racer) {
+        if (phase != RacePhase.RACING || racer.finished ||
+            racer.eliminated) return
+        if (raceTimeMs - racer.lastCollisionCountMs < 500L) return
+        racer.lastCollisionCountMs = raceTimeMs
+        racer.collisionCount += 1
     }
 
     /** Visual damage accumulates per impact, capped per hit so one
@@ -819,6 +864,18 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     theoreticalBestLapMs =
                         if (racer.bestSectorMs.all { it != null })
                             racer.bestSectorMs.sumOf { it!! } else null,
+                    topSpeed = racer.topSpeed,
+                    distanceMeters = racer.distanceMeters,
+                    averageSpeed = run {
+                        val elapsedMs = if (racer.finished)
+                            racer.finishMs else raceTimeMs
+                        if (elapsedMs > 0L)
+                            racer.distanceMeters / (elapsedMs / 1000f)
+                        else 0f
+                    },
+                    collisionCount = racer.collisionCount,
+                    nitroTimeMs = (racer.nitroSeconds * 1000f).toLong(),
+                    offTrackTimeMs = (racer.offTrackSeconds * 1000f).toLong(),
                 )
             },
             camera = camera.current(),

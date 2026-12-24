@@ -15,9 +15,23 @@ data class PlayerStats(
     val xp: Long = 0L,
     val championshipsCompleted: Int = 0,
     val dailyChallengesPlayed: Int = 0,
+    /** Lifetime odometer from race telemetry, meters. */
+    val distanceMetersTotal: Long = 0L,
+    val overtakesTotal: Long = 0L,
+    val nearMissesTotal: Long = 0L,
+    val collisionsTotal: Long = 0L,
+    /** Fastest forward speed ever reached, m/s. */
+    val bestTopSpeed: Float = 0f,
 ) {
-    /** Fold one finished race into the lifetime stats. */
-    fun applyRace(positionInRace: Int, mode: RaceMode, driftScore: Long = 0L): PlayerStats =
+    /**
+     * Fold one finished race into the lifetime stats. [telemetry]
+     * (the player's [CarSnapshot.telemetry]) feeds the odometer,
+     * overtake and top-speed totals; omitted = zeros, as before.
+     */
+    fun applyRace(
+        positionInRace: Int, mode: RaceMode, driftScore: Long = 0L,
+        telemetry: RaceTelemetry = RaceTelemetry(),
+    ): PlayerStats =
         copy(
             races = races + 1,
             wins = wins + if (positionInRace == 1) 1 else 0,
@@ -26,19 +40,38 @@ data class PlayerStats(
             xp = xp + Progression.xpFor(positionInRace, mode),
             dailyChallengesPlayed = dailyChallengesPlayed +
                 if (mode == RaceMode.DAILY_CHALLENGE) 1 else 0,
+            distanceMetersTotal = distanceMetersTotal +
+                telemetry.distanceMeters.coerceAtLeast(0f).toLong(),
+            overtakesTotal = overtakesTotal +
+                telemetry.overtakes.coerceAtLeast(0),
+            nearMissesTotal = nearMissesTotal +
+                telemetry.nearMisses.coerceAtLeast(0),
+            collisionsTotal = collisionsTotal +
+                telemetry.collisions.coerceAtLeast(0),
+            bestTopSpeed = maxOf(bestTopSpeed,
+                telemetry.topSpeed.coerceAtLeast(0f)),
         )
 
-    /** Compact versioned save string for ui/ (no JSON dependency in engine). */
+    /** Compact versioned save string for ui/ (no JSON dependency in
+     *  engine). v2 adds the telemetry totals (top speed in tenths of
+     *  m/s); v1 strings still decode with those totals at zero. */
     fun encode(): String = listOf(
-        "v1", races, wins, podiums, driftScoreTotal, coinsEarned, xp,
+        "v2", races, wins, podiums, driftScoreTotal, coinsEarned, xp,
         championshipsCompleted, dailyChallengesPlayed,
+        distanceMetersTotal, overtakesTotal, nearMissesTotal,
+        collisionsTotal, kotlin.math.round(bestTopSpeed * 10f).toLong(),
     ).joinToString("|")
 
     companion object {
         /** Null on any malformed/unknown-version input; ui/ falls back to fresh. */
         fun decode(text: String): PlayerStats? {
             val parts = text.split("|")
-            if (parts.size != 9 || parts[0] != "v1") return null
+            val expected = when (parts.firstOrNull()) {
+                "v1" -> 9
+                "v2" -> 14
+                else -> return null
+            }
+            if (parts.size != expected) return null
             val nums = parts.drop(1).map { it.toLongOrNull() ?: return null }
             if (nums.any { it < 0 }) return null
             return PlayerStats(
@@ -46,6 +79,11 @@ data class PlayerStats(
                 driftScoreTotal = nums[3], coinsEarned = nums[4], xp = nums[5],
                 championshipsCompleted = nums[6].toInt(),
                 dailyChallengesPlayed = nums[7].toInt(),
+                distanceMetersTotal = nums.getOrElse(8) { 0L },
+                overtakesTotal = nums.getOrElse(9) { 0L },
+                nearMissesTotal = nums.getOrElse(10) { 0L },
+                collisionsTotal = nums.getOrElse(11) { 0L },
+                bestTopSpeed = nums.getOrElse(12) { 0L } / 10f,
             )
         }
     }
@@ -112,6 +150,12 @@ object Achievements {
         Achievement("daily_7", "أسبوع التحدي اليومي", 2000) { it.dailyChallengesPlayed >= 7 },
         Achievement("level_10", "المستوى ١٠", 2500) { Progression.levelForXp(it.xp) >= 10 },
         Achievement("level_25", "المستوى ٢٥", 8000) { Progression.levelForXp(it.xp) >= 25 },
+        Achievement("distance_100km", "١٠٠ كم على الطريق", 4000) { it.distanceMetersTotal >= 100_000L },
+        Achievement("distance_1000km", "١٠٠٠ كم على الطريق", 25000) { it.distanceMetersTotal >= 1_000_000L },
+        Achievement("overtakes_50", "٥٠ تجاوزًا نظيفًا", 3000) { it.overtakesTotal >= 50L },
+        Achievement("near_miss_25", "٢٥ اقترابًا خطيرًا", 3000) { it.nearMissesTotal >= 25L },
+        // 250 km/h = 69.4 m/s: a supercar on nitro / slipstream.
+        Achievement("speed_250", "٢٥٠ كم/ساعة", 5000) { it.bestTopSpeed >= 69.4f },
     )
 
     fun byId(id: String): Achievement? = ALL.firstOrNull { it.id == id }

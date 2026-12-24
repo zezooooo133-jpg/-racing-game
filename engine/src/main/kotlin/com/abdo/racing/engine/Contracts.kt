@@ -501,6 +501,49 @@ data class CarSnapshot(
      *  this car could do by stringing its best sectors together.
      *  Null until every sector has a best. */
     val theoreticalBestLapMs: Long? = null,
+    /** Highest forward speed reached this race, m/s (results screen;
+     *  frozen at the finish / elimination, 0 on the grid). */
+    val topSpeed: Float = 0f,
+    /** Distance actually driven this race, meters (odometer: counts
+     *  reverse and off-track driving too, unlike race progress). */
+    val distanceMeters: Float = 0f,
+    /** Mean speed over the car's racing time, m/s (0 before green). */
+    val averageSpeed: Float = 0f,
+    /** Wall / car / barrel impacts counted once per contact (0.5s
+     *  per-car cooldown, so one scrape is one collision). */
+    val collisionCount: Int = 0,
+    /** Time spent on nitro this race, ms. */
+    val nitroTimeMs: Long = 0L,
+    /** Time spent off the road this race, ms. */
+    val offTrackTimeMs: Long = 0L,
+) {
+    /** True while the car has hit nothing and stayed on the road. */
+    val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L
+
+    /** This car's race summary, ready for settlement / results. */
+    val telemetry: RaceTelemetry get() = RaceTelemetry(
+        distanceMeters = distanceMeters, topSpeed = topSpeed,
+        overtakes = overtakes, nearMisses = nearMisses,
+        collisions = collisionCount, nitroTimeMs = nitroTimeMs,
+        offTrackTimeMs = offTrackTimeMs,
+    )
+}
+
+/**
+ * One car's finished-race summary (player's, from
+ * [CarSnapshot.telemetry]). Settlement folds it into lifetime stats
+ * and achievements; ui/ shows it on the results screen. All fields
+ * default to zero so older callers settle exactly as before.
+ */
+data class RaceTelemetry(
+    val distanceMeters: Float = 0f,
+    /** Highest forward speed reached, m/s. */
+    val topSpeed: Float = 0f,
+    val overtakes: Int = 0,
+    val nearMisses: Int = 0,
+    val collisions: Int = 0,
+    val nitroTimeMs: Long = 0L,
+    val offTrackTimeMs: Long = 0L,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */

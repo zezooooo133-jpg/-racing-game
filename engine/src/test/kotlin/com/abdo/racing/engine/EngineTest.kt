@@ -1498,4 +1498,113 @@ class EngineTest {
             "theoretical ${ai.theoreticalBestLapMs} vs best lap " +
                 "${ai.bestLapMs}")
     }
+
+    @Test
+    fun `race telemetry tracks distance top speed and impacts`() {
+        // Zero on the grid: countdown revs are not driving.
+        val grid = RaceEngine.create(RaceConfig(
+            opponentCount = 0, laps = 3, countdownSeconds = 3f, seed = 5L))
+        repeat(60) { grid.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        assertEquals(0f, grid.snapshot().player.distanceMeters)
+        assertEquals(0f, grid.snapshot().player.topSpeed)
+        assertTrue(grid.snapshot().player.cleanRace)
+
+        // Flat out with nitro, no steering: distance and top speed
+        // accumulate, the wall eventually counts as a collision, and
+        // the summary mirrors the snapshot fields.
+        val engine = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 0, laps = 99,
+            countdownSeconds = 0f, seed = 5L))
+        var collisionEvents = 0
+        repeat(60 * 30) {
+            engine.step(1f / 60f, PlayerInput(throttle = 1f, nitro = true))
+            collisionEvents += engine.drainEvents()
+                .count { it is RaceEvent.Collision }
+        }
+        val player = engine.snapshot().player
+        assertTrue(player.distanceMeters > 300f,
+            "odometer moved: ${player.distanceMeters}")
+        assertTrue(player.topSpeed > 25f, "top speed ${player.topSpeed}")
+        assertTrue(player.averageSpeed in 1f..player.topSpeed,
+            "average ${player.averageSpeed} under top ${player.topSpeed}")
+        assertTrue(player.nitroTimeMs > 0L, "nitro time counted")
+        assertTrue(player.collisionCount >= 1,
+            "straight line finds the wall: ${player.collisionCount}")
+        assertTrue(player.collisionCount <= collisionEvents,
+            "cooldown never counts more than the events")
+        assertTrue(!player.cleanRace)
+        assertEquals(player.distanceMeters, player.telemetry.distanceMeters)
+        assertEquals(player.collisionCount, player.telemetry.collisions)
+        assertEquals(player.overtakes, player.telemetry.overtakes)
+
+        // Finished cars freeze: the cool-down cruise adds nothing.
+        val race = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 1, laps = 1,
+            countdownSeconds = 0f, seed = 42L))
+        var ai = race.snapshot().cars.first { !it.isPlayer }
+        repeat(60 * 180) {
+            race.step(1f / 60f, PlayerInput())
+            ai = race.snapshot().cars.first { !it.isPlayer }
+            if (ai.finished) return@repeat
+        }
+        assertTrue(ai.finished, "AI finished the 1-lap race")
+        val frozenDistance = ai.distanceMeters
+        val frozenTop = ai.topSpeed
+        assertTrue(frozenDistance > 500f, "AI drove the lap: $frozenDistance")
+        repeat(60 * 20) { race.step(1f / 60f, PlayerInput()) }
+        val after = race.snapshot().cars.first { !it.isPlayer }
+        assertEquals(frozenDistance, after.distanceMeters,
+            "finished telemetry is frozen")
+        assertEquals(frozenTop, after.topSpeed)
+    }
+
+    @Test
+    fun `telemetry folds into lifetime stats achievements and weekly`() {
+        // Old v1 saves still decode, telemetry totals at zero.
+        val legacy = PlayerStats.decode("v1|3|1|2|500|900|300|0|1")!!
+        assertEquals(3, legacy.races)
+        assertEquals(0L, legacy.distanceMetersTotal)
+        assertEquals(0f, legacy.bestTopSpeed)
+        assertEquals(null, PlayerStats.decode("v2|1|2|3"))
+
+        val telemetry = RaceTelemetry(
+            distanceMeters = 12_345.6f, topSpeed = 69.5f, overtakes = 7,
+            nearMisses = 3, collisions = 2, nitroTimeMs = 4_000L)
+        val stats = legacy.applyRace(1, RaceMode.QUICK_RACE,
+            telemetry = telemetry)
+        assertEquals(12_345L, stats.distanceMetersTotal)
+        assertEquals(7L, stats.overtakesTotal)
+        assertEquals(3L, stats.nearMissesTotal)
+        assertEquals(2L, stats.collisionsTotal)
+        assertEquals(69.5f, stats.bestTopSpeed)
+        // v2 round-trips exactly (top speed stored in tenths).
+        assertEquals(stats, PlayerStats.decode(stats.encode()))
+        assertTrue(stats.encode().startsWith("v2|"))
+
+        // Settlement unlocks telemetry achievements in the same call.
+        val near = PlayerStats(races = 9, distanceMetersTotal = 99_000L,
+            overtakesTotal = 49L)
+        val s = RaceSettlement.settle(near, 2, 6, RaceMode.QUICK_RACE,
+            telemetry = RaceTelemetry(distanceMeters = 2_000f,
+                topSpeed = 70f, overtakes = 1))
+        val ids = s.newAchievements.map { it.id }.toSet()
+        assertTrue("distance_100km" in ids, "distance unlocks: $ids")
+        assertTrue("overtakes_50" in ids, "overtakes unlock: $ids")
+        assertTrue("speed_250" in ids, "top speed unlocks: $ids")
+        assertEquals(101_000L, s.updatedStats.distanceMetersTotal)
+
+        // Weekly metrics read the same totals.
+        val delta = PlayerStats(distanceMetersTotal = 52_000L,
+            overtakesTotal = 30L)
+        assertEquals(52L,
+            WeeklyChallenges.valueFor(WeeklyMetric.DISTANCE_KM, delta))
+        assertEquals(30L,
+            WeeklyChallenges.valueFor(WeeklyMetric.OVERTAKES, delta))
+        for (week in 0L..60L) {
+            val picked = WeeklyChallenges.forWeek(week)
+            assertEquals(3, picked.size)
+            assertEquals(3, picked.map { it.metric }.toSet().size,
+                "distinct metrics week $week")
+        }
+    }
 }

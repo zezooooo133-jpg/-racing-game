@@ -48,6 +48,10 @@ object RaceSettlement {
          *  by its rewardMultiplier. NORMAL (default) = unscaled,
          *  so custom/career callers are unchanged. */
         difficulty: Difficulty = Difficulty.NORMAL,
+        /** Player race summary (CarSnapshot.telemetry): folds into
+         *  lifetime distance / overtakes / top speed and can unlock
+         *  their achievements in this same settlement. */
+        telemetry: RaceTelemetry = RaceTelemetry(),
     ): Settlement {
         val placement = RaceRewards.coinsFor(positionInRace, fieldSize, mode)
         val drift = if (mode == RaceMode.DRIFT) RaceRewards.driftBonus(driftScore) else 0
@@ -66,7 +70,7 @@ object RaceSettlement {
         // earned by THIS race unlock in the same settlement. XP is
         // overwritten with the scaled value so xpGained, level and
         // saved stats can never disagree.
-        var updated = stats.applyRace(positionInRace, mode, driftScore)
+        var updated = stats.applyRace(positionInRace, mode, driftScore, telemetry)
             .copy(xp = stats.xp + xp,
                 coinsEarned = stats.coinsEarned + scaledRaceCoins)
         val fresh = Achievements.newlyEarned(updated, unlockedAchievementIds)
@@ -92,7 +96,7 @@ object RaceSettlement {
 }
 
 /** What a weekly challenge counts; ui/ feeds the week's deltas. */
-enum class WeeklyMetric { RACES, WINS, PODIUMS, DRIFT_SCORE, DAILY_CHALLENGES }
+enum class WeeklyMetric { RACES, WINS, PODIUMS, DRIFT_SCORE, DAILY_CHALLENGES, OVERTAKES, DISTANCE_KM }
 
 data class WeeklyChallenge(
     val id: String,
@@ -116,6 +120,10 @@ object WeeklyChallenges {
         WeeklyChallenge("w_drift_20k", "٢٠ ألف نقطة دريفت", WeeklyMetric.DRIFT_SCORE, 20_000, 3000),
         WeeklyChallenge("w_drift_60k", "٦٠ ألف نقطة دريفت", WeeklyMetric.DRIFT_SCORE, 60_000, 7000),
         WeeklyChallenge("w_daily_5", "٥ تحديات يومية", WeeklyMetric.DAILY_CHALLENGES, 5, 2500),
+        WeeklyChallenge("w_overtakes_25", "٢٥ تجاوزًا نظيفًا", WeeklyMetric.OVERTAKES, 25, 2500),
+        WeeklyChallenge("w_overtakes_60", "٦٠ تجاوزًا نظيفًا", WeeklyMetric.OVERTAKES, 60, 5000),
+        WeeklyChallenge("w_distance_50km", "٥٠ كم قيادة", WeeklyMetric.DISTANCE_KM, 50, 2500),
+        WeeklyChallenge("w_distance_150km", "١٥٠ كم قيادة", WeeklyMetric.DISTANCE_KM, 150, 6000),
     )
 
     /**
@@ -142,5 +150,7 @@ object WeeklyChallenges {
         WeeklyMetric.PODIUMS -> weekDelta.podiums.toLong()
         WeeklyMetric.DRIFT_SCORE -> weekDelta.driftScoreTotal
         WeeklyMetric.DAILY_CHALLENGES -> weekDelta.dailyChallengesPlayed.toLong()
+        WeeklyMetric.OVERTAKES -> weekDelta.overtakesTotal
+        WeeklyMetric.DISTANCE_KM -> weekDelta.distanceMetersTotal / 1000L
     }
 }
