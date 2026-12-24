@@ -22,6 +22,12 @@ data class Settlement(
     val styleCoins: Int = 0,
     /** Bonus coins for holding the race's fastest lap. */
     val fastestLapCoins: Int = 0,
+    /** Difficulty reward adjustment on race coins (placement +
+     *  drift + style + fastest lap): positive on HARD/PRO,
+     *  negative on EASY, 0 on NORMAL/custom. Achievement coins
+     *  are one-time and never scaled. totalCoins already
+     *  includes it; ui/ shows it as its own line. */
+    val difficultyAdjustmentCoins: Int = 0,
 ) {
     val leveledUp: Boolean get() = levelAfter > levelBefore
 }
@@ -38,17 +44,31 @@ object RaceSettlement {
         styleScore: Long = 0L,
         /** Player holds the race fastest lap at the finish. */
         playerFastestLap: Boolean = false,
+        /** Difficulty preset the race ran; scales race coins + XP
+         *  by its rewardMultiplier. NORMAL (default) = unscaled,
+         *  so custom/career callers are unchanged. */
+        difficulty: Difficulty = Difficulty.NORMAL,
     ): Settlement {
         val placement = RaceRewards.coinsFor(positionInRace, fieldSize, mode)
         val drift = if (mode == RaceMode.DRIFT) RaceRewards.driftBonus(driftScore) else 0
         val style = RaceDirector.styleCoins(styleScore)
         val fastest = if (playerFastestLap) RaceDirector.FASTEST_LAP_COINS else 0
-        val xp = Progression.xpFor(positionInRace, mode)
+        // Difficulty scales what the race itself paid (coins + XP),
+        // never one-time achievement coins. NORMAL multiplies by 1.
+        val raceCoins = placement + drift + style + fastest
+        val scaledRaceCoins = kotlin.math.round(
+            raceCoins * difficulty.rewardMultiplier).toInt()
+        val difficultyAdjustment = scaledRaceCoins - raceCoins
+        val xp = kotlin.math.round(
+            Progression.xpFor(positionInRace, mode) *
+                difficulty.rewardMultiplier).toLong()
         // Apply the race first (coins included) so coin/XP achievements
-        // earned by THIS race unlock in the same settlement.
+        // earned by THIS race unlock in the same settlement. XP is
+        // overwritten with the scaled value so xpGained, level and
+        // saved stats can never disagree.
         var updated = stats.applyRace(positionInRace, mode, driftScore)
-            .copy(coinsEarned = stats.coinsEarned + placement + drift +
-                style + fastest)
+            .copy(xp = stats.xp + xp,
+                coinsEarned = stats.coinsEarned + scaledRaceCoins)
         val fresh = Achievements.newlyEarned(updated, unlockedAchievementIds)
         val achievementCoins = fresh.sumOf { it.rewardCoins }
         if (achievementCoins > 0) {
@@ -58,7 +78,7 @@ object RaceSettlement {
             placementCoins = placement,
             driftCoins = drift,
             achievementCoins = achievementCoins,
-            totalCoins = placement + drift + achievementCoins + style + fastest,
+            totalCoins = scaledRaceCoins + achievementCoins,
             xpGained = xp,
             levelBefore = Progression.levelForXp(stats.xp),
             levelAfter = Progression.levelForXp(updated.xp),
@@ -66,6 +86,7 @@ object RaceSettlement {
             updatedStats = updated,
             styleCoins = style,
             fastestLapCoins = fastest,
+            difficultyAdjustmentCoins = difficultyAdjustment,
         )
     }
 }

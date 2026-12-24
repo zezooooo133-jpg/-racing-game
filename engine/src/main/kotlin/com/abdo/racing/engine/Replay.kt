@@ -75,6 +75,10 @@ data class RaceReplay(
     val fogDensity: Float?,
     val dynamicWeather: Boolean,
     val weatherChangeSeconds: Float,
+    /** Difficulty preset the race ran (null = custom/career, and
+     *  null for recordings made before presets existed). Playback
+     *  must bend/mistake exactly like the live race did. */
+    val difficulty: Difficulty? = null,
     /** One packed input per fixed step (see packReplayStep). */
     val steps: List<Int>,
     /** Reset-to-track pressed after the last recorded step. */
@@ -92,6 +96,7 @@ data class RaceReplay(
         trackElements = trackElements, timeOfDay = timeOfDay,
         fogDensity = fogDensity, dynamicWeather = dynamicWeather,
         weatherChangeSeconds = weatherChangeSeconds,
+        difficulty = difficulty,
         recordReplay = false, // playback does not re-record itself
     )
 
@@ -115,6 +120,7 @@ data class RaceReplay(
         out.appendLine("fog=${fogDensity ?: ""}")
         out.appendLine("dynamicWeather=$dynamicWeather")
         out.appendLine("weatherChange=$weatherChangeSeconds")
+        out.appendLine("difficulty=${difficulty ?: ""}")
         out.appendLine("trailingReset=$trailingReset")
         out.appendLine("stepCount=${steps.size}")
         out.appendLine("checksum=${checksum(steps)}")
@@ -175,6 +181,7 @@ data class RaceReplay(
                 fogDensity = config.fogDensity,
                 dynamicWeather = config.dynamicWeather,
                 weatherChangeSeconds = config.weatherChangeSeconds,
+                difficulty = config.difficulty,
                 steps = steps, trailingReset = trailingReset,
             )
 
@@ -275,6 +282,9 @@ data class RaceReplay(
                     fogDensity = req("fog").ifEmpty { null }?.toFloat(),
                     dynamicWeather = req("dynamicWeather").toBooleanStrict(),
                     weatherChangeSeconds = req("weatherChange").toFloat(),
+                    // Optional: pre-preset recordings have no line.
+                    difficulty = fields["difficulty"]?.ifEmpty { null }
+                        ?.let { Difficulty.valueOf(it) },
                     steps = steps,
                     trailingReset = fields["trailingReset"]
                         ?.toBooleanStrict() ?: false,

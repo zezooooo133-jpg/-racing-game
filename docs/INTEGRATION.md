@@ -28,7 +28,7 @@ val engine = RaceEngine.create(
         surface = SurfaceType.ASPHALT,    // ASPHALT / DIRT / GRAVEL
         opponentCount = 5,                // بيتلغي في TIME_TRIAL وDRIFT
         laps = 3,
-        aiSkill = 0.7f,                   // من إعدادات الصعوبة
+        difficulty = Difficulty.NORMAL,   // سهل/عادي/صعب/محترف (أو null + aiSkill لسباق مخصص/مهنة)
     )
 )
 
@@ -335,3 +335,24 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   ٤٠٠) و`fastestLapCoins` (٢٥٠) جوه `totalCoins` و`coinsEarned`
   من نفس النداء. من غيرهم التسوية زي ما كانت بالظبط.
   إضافات بقيم افتراضية فلا تكسر ui/.
+
+## صعوبات متدرجة (إضافة 2026-12-24)
+- اختيار الصعوبة في ui/ هو `RaceConfig.difficulty`:
+  `Difficulty.EASY/NORMAL/HARD/PRO` (أسماء عربية جاهزة في
+  `displayName`). الصعوبة مش رقم مهارة بس: كل ما تعلى الميدان
+  يسرع (`aiSkill` ٠.٤٥/٠.٧/٠.٨٥/٠.٩٥)، والمطاطية تقل
+  (`rubberBandStrength` ١/٠.٦٥/٠.٣٥/٠.١٢ — الفجوة اللي تكسبها
+  تفضل مكسبك)، وأخطاء الـAI البشرية تقل، والمكافأة تعلى
+  (`rewardMultiplier` ٠.٨/١/١.٣/١.٦ على عملات السباق وXP).
+- لو `difficulty` مضبوطة هي اللي تكسب وأي `aiSkill` جنبها
+  بيتلغي. لو null (مهنة/سباق مخصص/إعادات قديمة) السلوك زي
+  ما كان بالظبط: `aiSkill` + مطاطية كاملة. `snap.difficulty`
+  لشارة الـHUD (null في المخصص).
+- التسوية: مرر `difficulty = snap.difficulty ?: Difficulty.NORMAL`
+  لـ `RaceSettlement.settle` فيطلع `difficultyAdjustmentCoins`
+  سطر لوحده في النتيجة (موجب صعب/محترف، سالب سهل، صفر عادي)
+  وجوه `totalCoins` و`coinsEarned`، وXP مضروب بنفس النسبة.
+  عملات الإنجازات ما بتتضربش (مرة واحدة). من غير تمريرها
+  التسوية زي ما كانت.
+- الإعادة بتسجل الصعوبة وبتشغلها بنفس المطاطية والأخطاء؛
+  ملفات الإعادة القديمة من غير سطر صعوبة بتتقرأ null عادي.

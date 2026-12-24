@@ -233,11 +233,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             body.position = pos
             body.heading = heading
             val ai = if (isPlayer) null else AiDriver(
-                skill = clamp(config.aiSkill + (random.nextFloat() - 0.5f) * 0.18f, 0.05f, 1f),
+                skill = clamp(config.effectiveAiSkill +
+                    (random.nextFloat() - 0.5f) * 0.18f, 0.05f, 1f),
                 laneOffset = (random.nextFloat() - 0.5f) * track.halfWidth * 0.9f,
                 personality = AiPersonality.entries[
                     (personalityRotation + opponentIndex++) % AiPersonality.entries.size],
                 random = random,
+                rubberBandStrength = config.rubberBandStrength,
+                mistakeScale = config.mistakeScale,
             )
             Racer(slot, isPlayer, body, ai).also {
                 it.nearest = track.nearest(pos)
@@ -827,6 +830,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             ) (nextWeatherChangeAtMs - raceTimeMs).coerceAtLeast(0L) else null,
             fastestLapMs = fastestLapMs,
             fastestLapCarId = fastestLapCarId,
+            difficulty = config.difficulty,
         )
     }
 

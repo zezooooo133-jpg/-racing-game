@@ -311,6 +311,37 @@ enum class SurfaceType(val gripMultiplier: Float, val dragMultiplier: Float) {
     GRAVEL(0.8f, 1.5f),
 }
 
+/**
+ * Difficulty preset ui/ offers as one select. A preset is more than
+ * raw [RaceConfig.aiSkill]: harder fields also rubber-band less (the
+ * gap you earn stays earned), make fewer human mistakes, and pay
+ * more at settlement (see RaceSettlement) — easier fields stay close
+ * and forgiving but pay less. Set [RaceConfig.difficulty] and the
+ * preset wins over aiSkill; leave it null (career rounds, custom
+ * races, old replays) and aiSkill + full rubber-banding apply
+ * exactly as before.
+ */
+enum class Difficulty(
+    val displayName: String,
+    /** Centre of the AI skill spread (per-driver jitter ±0.09). */
+    val aiSkill: Float,
+    /** 0..1 rubber-band strength toward the player (1 = strongest). */
+    val rubberBandStrength: Float,
+    /** Multiplier on AI human-mistake rate. */
+    val mistakeScale: Float,
+    /** Multiplier on race coins + XP at settlement. */
+    val rewardMultiplier: Float,
+) {
+    EASY("سهل", aiSkill = 0.45f, rubberBandStrength = 1f,
+        mistakeScale = 1.7f, rewardMultiplier = 0.8f),
+    NORMAL("عادي", aiSkill = 0.7f, rubberBandStrength = 0.65f,
+        mistakeScale = 1f, rewardMultiplier = 1f),
+    HARD("صعب", aiSkill = 0.85f, rubberBandStrength = 0.35f,
+        mistakeScale = 0.65f, rewardMultiplier = 1.3f),
+    PRO("محترف", aiSkill = 0.95f, rubberBandStrength = 0.12f,
+        mistakeScale = 0.4f, rewardMultiplier = 1.6f),
+}
+
 data class RaceConfig(
     val mode: RaceMode = RaceMode.QUICK_RACE,
     val track: TrackSpec = TrackCatalog.CITY_LOOP,
@@ -320,8 +351,13 @@ data class RaceConfig(
     /** AI opponents. Ignored (forced 0) in TIME_TRIAL mode. */
     val opponentCount: Int = 5,
     val laps: Int = 3,
-    /** 0..1 AI skill; ui/ difficulty select maps onto this. */
+    /** 0..1 AI skill for custom/career races. Ignored when
+     *  [difficulty] is set (the preset's skill wins). */
     val aiSkill: Float = 0.7f,
+    /** Difficulty preset (skill + rubber-band + mistakes + rewards).
+     *  Null = custom race on [aiSkill] with full rubber-banding,
+     *  exactly the pre-preset behaviour. */
+    val difficulty: Difficulty? = null,
     val countdownSeconds: Float = 3f,
     val seed: Long = 42L,
     /** ELIMINATION only: seconds between knockouts of the last-place car. */
@@ -347,7 +383,14 @@ data class RaceConfig(
      *  recording, inputs are quantized to 1% steps before physics so
      *  the recording is exactly what was simulated. */
     val recordReplay: Boolean = true,
-)
+) {
+    /** AI skill centre actually used (preset wins over [aiSkill]). */
+    val effectiveAiSkill: Float get() = difficulty?.aiSkill ?: aiSkill
+    /** Rubber-band strength actually used (custom races: full). */
+    val rubberBandStrength: Float get() = difficulty?.rubberBandStrength ?: 1f
+    /** AI mistake-rate scale actually used (custom races: 1). */
+    val mistakeScale: Float get() = difficulty?.mistakeScale ?: 1f
+}
 
 /** Immutable per-car view for rendering/HUD. Positions are world meters,
  *  heading is radians (0 = +X axis, counter-clockwise positive). */
@@ -526,6 +569,9 @@ data class RaceSnapshot(
     val fastestLapMs: Long? = null,
     /** Car holding [fastestLapMs] (null like above). */
     val fastestLapCarId: Int? = null,
+    /** Difficulty preset this race runs (null = custom/career);
+     *  HUD badge + settlement reward multiplier source. */
+    val difficulty: Difficulty? = null,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }

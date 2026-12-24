@@ -35,6 +35,10 @@ class AiDriver(
     private val laneOffset: Float,     // meters left/right of centerline
     val personality: AiPersonality = AiPersonality.CLEAN,
     random: Random,
+    /** 0..1 rubber-band strength (Difficulty preset; 1 = legacy full). */
+    private val rubberBandStrength: Float = 1f,
+    /** Multiplier on the personality mistake rate (preset-driven). */
+    private val mistakeScale: Float = 1f,
 ) {
     private val aggression = personality.aggression
     private val rng = random
@@ -57,7 +61,8 @@ class AiDriver(
         // Skilled drivers err less; reckless ones err most (personality rate).
         if (mistakeLeft > 0f) {
             mistakeLeft -= dt
-        } else if (rng.nextFloat() < personality.mistakeRate * (1.2f - skill) * dt) {
+        } else if (rng.nextFloat() < personality.mistakeRate *
+            mistakeScale.coerceAtLeast(0f) * (1.2f - skill) * dt) {
             mistakeLeft = 0.7f + rng.nextFloat() * 0.6f
             mistakeSteer = (if (rng.nextBoolean()) 1f else -1f) * (0.25f + rng.nextFloat() * 0.35f)
         }
@@ -98,9 +103,14 @@ class AiDriver(
         val cornerSpeed = kotlin.math.sqrt(20f * bravery * clamp(gripMultiplier, 0.3f, 1.2f) * radius) // rain/dirt: brake earlier
         val cornerFactor = clamp(cornerSpeed / car.spec.maxSpeed, 0.35f, 1f)
 
-        // Rubber-banding: behind the player -> slightly faster, ahead -> ease off.
+        // Rubber-banding: behind the player -> slightly faster, ahead
+        // -> ease off. Strength scales slope and caps together, so a
+        // PRO field barely bends (earned gaps stay earned) while an
+        // EASY field stays close; strength 1 is the legacy curve.
         val gap = playerProgressTotal - myProgressTotal // + = AI behind
-        val rubber = clamp(1f + gap * 0.00045f, 0.94f, 1.07f)
+        val strength = rubberBandStrength.coerceIn(0f, 1f)
+        val rubber = clamp(1f + gap * 0.00045f * strength,
+            1f - 0.06f * strength, 1f + 0.07f * strength)
 
         val skillFactor = (0.72f + skill * 0.3f) * reactionJitter
         val targetSpeed = car.spec.maxSpeed * cornerFactor * skillFactor * rubber

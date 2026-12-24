@@ -1336,4 +1336,98 @@ class EngineTest {
         assertEquals(0, plain.fastestLapCoins)
         assertEquals(plain.placementCoins, plain.totalCoins)
     }
+
+    @Test
+    fun `difficulty presets order skill rubber mistakes and rewards`() {
+        val presets = Difficulty.entries
+        assertEquals(listOf(Difficulty.EASY, Difficulty.NORMAL,
+            Difficulty.HARD, Difficulty.PRO), presets)
+        for (i in 1 until presets.size) {
+            assertTrue(presets[i].aiSkill > presets[i - 1].aiSkill,
+                "harder preset = faster field")
+            assertTrue(presets[i].rubberBandStrength <
+                presets[i - 1].rubberBandStrength,
+                "harder preset = less rubber-banding")
+            assertTrue(presets[i].mistakeScale < presets[i - 1].mistakeScale,
+                "harder preset = fewer AI mistakes")
+            assertTrue(presets[i].rewardMultiplier >
+                presets[i - 1].rewardMultiplier,
+                "harder preset = better pay")
+        }
+        assertEquals(1f, Difficulty.NORMAL.rewardMultiplier)
+        // Preset wins over a stray aiSkill; snapshot carries it for HUD.
+        val preset = RaceConfig(aiSkill = 0.1f, difficulty = Difficulty.HARD)
+        assertEquals(Difficulty.HARD.aiSkill, preset.effectiveAiSkill)
+        assertEquals(Difficulty.HARD.rubberBandStrength,
+            preset.rubberBandStrength)
+        assertEquals(Difficulty.HARD,
+            RaceEngine.create(preset).snapshot().difficulty)
+        // Custom/career races keep legacy behaviour exactly.
+        val custom = RaceConfig(aiSkill = 0.62f)
+        assertEquals(0.62f, custom.effectiveAiSkill)
+        assertEquals(1f, custom.rubberBandStrength)
+        assertEquals(1f, custom.mistakeScale)
+        assertEquals(null, RaceEngine.create(custom).snapshot().difficulty)
+    }
+
+    @Test
+    fun `pro field laps faster than easy field on same seed`() {
+        fun bestAiLapMs(difficulty: Difficulty): Long {
+            val engine = RaceEngine.create(RaceConfig(
+                track = TrackCatalog.OVAL, opponentCount = 5,
+                difficulty = difficulty, laps = 99,
+                countdownSeconds = 0f, seed = 42L))
+            // Player parked: AI pace is skill + rubber-band alone.
+            repeat(60 * 90) { engine.step(1f / 60f, PlayerInput()) }
+            return engine.snapshot().cars.filter { !it.isPlayer }
+                .mapNotNull { it.bestLapMs }.minOrNull()
+                ?: error("AI completed no lap on $difficulty")
+        }
+        val easy = bestAiLapMs(Difficulty.EASY)
+        val pro = bestAiLapMs(Difficulty.PRO)
+        assertTrue(pro < easy,
+            "PRO field must lap faster than EASY: pro=$pro easy=$easy")
+    }
+
+    @Test
+    fun `settlement scales race pay by difficulty and replay keeps it`() {
+        val allUnlocked = Achievements.ALL.map { it.id }.toSet()
+        fun settle(d: Difficulty) = RaceSettlement.settle(
+            PlayerStats(races = 5), 1, 6, RaceMode.QUICK_RACE,
+            unlockedAchievementIds = allUnlocked, styleScore = 1_000,
+            playerFastestLap = true, difficulty = d)
+        val easy = settle(Difficulty.EASY)
+        val normal = settle(Difficulty.NORMAL)
+        val pro = settle(Difficulty.PRO)
+        assertTrue(easy.totalCoins < normal.totalCoins &&
+            normal.totalCoins < pro.totalCoins,
+            "pay rises with difficulty: ${easy.totalCoins} " +
+                "${normal.totalCoins} ${pro.totalCoins}")
+        assertTrue(easy.difficultyAdjustmentCoins < 0)
+        assertEquals(0, normal.difficultyAdjustmentCoins)
+        assertTrue(pro.difficultyAdjustmentCoins > 0)
+        for (s in listOf(easy, normal, pro)) {
+            assertEquals(s.placementCoins + s.styleCoins +
+                s.fastestLapCoins + s.difficultyAdjustmentCoins,
+                s.totalCoins, "breakdown sums to total")
+            assertEquals(s.totalCoins.toLong(), s.updatedStats.coinsEarned)
+        }
+        assertTrue(easy.xpGained < normal.xpGained &&
+            normal.xpGained < pro.xpGained, "XP scales too")
+        assertEquals(pro.xpGained, pro.updatedStats.xp)
+
+        // Replay records the preset; pre-preset files still decode.
+        val engine = RaceEngine.create(RaceConfig(
+            opponentCount = 3, difficulty = Difficulty.HARD,
+            countdownSeconds = 0f, seed = 7L))
+        repeat(60 * 5) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val encoded = engine.replay()!!.encode()
+        assertTrue(encoded.contains("difficulty=HARD"))
+        val decoded = RaceReplay.decode(encoded)!!
+        assertEquals(Difficulty.HARD, decoded.difficulty)
+        assertEquals(Difficulty.HARD, decoded.config().difficulty)
+        val legacy = encoded.lines()
+            .filter { !it.startsWith("difficulty=") }.joinToString("\n")
+        assertEquals(null, RaceReplay.decode(legacy)!!.difficulty)
+    }
 }
