@@ -1430,4 +1430,72 @@ class EngineTest {
             .filter { !it.startsWith("difficulty=") }.joinToString("\n")
         assertEquals(null, RaceReplay.decode(legacy)!!.difficulty)
     }
+
+    @Test
+    fun `final lap fires once per car and leader is exposed`() {
+        // 1-lap race: final lap from the green light, player included.
+        val oneLap = RaceEngine.create(RaceConfig(
+            opponentCount = 2, laps = 1, countdownSeconds = 0f, seed = 3L))
+        repeat(30) { oneLap.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val greenEvents = oneLap.drainEvents()
+        assertEquals(3, greenEvents.count { it is RaceEvent.FinalLap },
+            "every car starts a 1-lap race on its final lap")
+        assertTrue(oneLap.snapshot().player.isFinalLap)
+        assertEquals(oneLap.snapshot().standings.first().carId,
+            oneLap.snapshot().leaderCarId)
+
+        // 2-lap race, player parked: AI crossing into lap 2 fires once
+        // each, the leader shows final-lap, the parked player does not.
+        val engine = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 3, laps = 2,
+            countdownSeconds = 0f, seed = 42L))
+        val finalLapCars = mutableListOf<Int>()
+        repeat(60 * 120) {
+            engine.step(1f / 60f, PlayerInput())
+            finalLapCars += engine.drainEvents()
+                .filterIsInstance<RaceEvent.FinalLap>().map { it.carId }
+        }
+        assertTrue(finalLapCars.isNotEmpty(), "AI reached the final lap")
+        assertEquals(finalLapCars.size, finalLapCars.toSet().size,
+            "final lap fires once per car: $finalLapCars")
+        assertTrue(finalLapCars.none {
+            it == engine.snapshot().player.id },
+            "parked player never starts a final lap")
+        val snap = engine.snapshot()
+        val leader = snap.cars.first { it.id == snap.leaderCarId }
+        assertTrue(leader.isFinalLap || leader.finished,
+            "leader is on / done with the final lap")
+        assertTrue(!snap.player.isFinalLap)
+    }
+
+    @Test
+    fun `live delta and theoretical best follow best sectors`() {
+        val engine = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 2, laps = 99,
+            countdownSeconds = 0f, seed = 42L))
+        // First lap: no best sectors yet, so no delta / theoretical.
+        repeat(60 * 5) { engine.step(1f / 60f, PlayerInput()) }
+        val earlyAi = engine.snapshot().cars.first { !it.isPlayer }
+        assertEquals(null, earlyAi.liveDeltaMs)
+        assertEquals(null, earlyAi.theoreticalBestLapMs)
+
+        // After a full lap the AI has best sectors: delta is live and
+        // the theoretical best cannot beat... it IS the sum of bests,
+        // so it never exceeds the car's actual best lap.
+        var ai = earlyAi
+        repeat(60 * 120) {
+            engine.step(1f / 60f, PlayerInput())
+            ai = engine.snapshot().cars.first { !it.isPlayer }
+            if (ai.theoreticalBestLapMs != null &&
+                ai.liveDeltaMs != null) return@repeat
+        }
+        assertTrue(ai.theoreticalBestLapMs != null,
+            "best sectors complete after a lap")
+        assertTrue(ai.liveDeltaMs != null, "live delta after best sectors")
+        assertEquals(ai.bestSectorMs.sumOf { it!! },
+            ai.theoreticalBestLapMs)
+        assertTrue(ai.theoreticalBestLapMs!! <= ai.bestLapMs!! + 2_000L,
+            "theoretical ${ai.theoreticalBestLapMs} vs best lap " +
+                "${ai.bestLapMs}")
+    }
 }

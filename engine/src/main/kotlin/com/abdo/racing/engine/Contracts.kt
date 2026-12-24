@@ -488,6 +488,19 @@ data class CarSnapshot(
     val overtakes: Int = 0,
     /** Of those, close passes at speed (player only). */
     val nearMisses: Int = 0,
+    /** On the last lap (never in ELIMINATION, which ends by knockout;
+     *  false once finished). HUD white-flag / final-lap banner cue. */
+    val isFinalLap: Boolean = false,
+    /** Live delta vs this car's best time for the current timing
+     *  sector, ms: negative = ahead of best-sector pace at this point
+     *  of the sector, positive = behind. Null until a best exists for
+     *  the sector (first lap) or once finished/eliminated. Estimate
+     *  from sector progress, not a timing loop. */
+    val liveDeltaMs: Long? = null,
+    /** Sum of the three best sector times once all are set: the lap
+     *  this car could do by stringing its best sectors together.
+     *  Null until every sector has a best. */
+    val theoreticalBestLapMs: Long? = null,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */
@@ -572,6 +585,9 @@ data class RaceSnapshot(
     /** Difficulty preset this race runs (null = custom/career);
      *  HUD badge + settlement reward multiplier source. */
     val difficulty: Difficulty? = null,
+    /** Car currently leading the classification (null only in empty
+     *  previews); HUD tower / leader banner without scanning cars. */
+    val leaderCarId: Int? = null,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -618,6 +634,10 @@ sealed interface RaceEvent {
     /** A car took the race's fastest lap (fires for the first completed
      *  lap too, and again whenever the holder changes). */
     data class FastestLap(val carId: Int, val lapMs: Long) : RaceEvent
+    /** A car started its last lap (white flag; ui/ banners the player's,
+     *  can sting the leader's). Fires once per car; a 1-lap race fires
+     *  it at the green light. Never in ELIMINATION. */
+    data class FinalLap(val carId: Int) : RaceEvent
 }
 
 /**

@@ -345,6 +345,18 @@ class RaceRenderView @JvmOverloads constructor(
             c.drawRoundRect(RectF(w * 0.36f, h * 0.875f, w * 0.64f, h * 0.90f),
                 8f, 8f, paint)
         }
+        if (snap.phase == RacePhase.RACING && snap.player.isFinalLap) {
+            // Checkered strip top-left: player is on the final lap.
+            // Cheap squares, no text (ui/ owns the banner wording).
+            val cell = min(w, h) * 0.022f
+            for (row in 0..1) for (col in 0 until 12) {
+                paint.color = if ((row + col) % 2 == 0)
+                    0xE6FFFFFF.toInt() else 0xE6111111.toInt()
+                c.drawRect(w * 0.02f + col * cell, h * 0.03f + row * cell,
+                    w * 0.02f + (col + 1) * cell,
+                    h * 0.03f + (row + 1) * cell, paint)
+            }
+        }
         drawMinimap(c, w, h, snap)
         if (snap.paused) { // frozen race under ui/ pause menu
             paint.color = 0x66000000.toInt()

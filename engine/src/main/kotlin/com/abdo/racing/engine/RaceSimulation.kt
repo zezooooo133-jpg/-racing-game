@@ -341,6 +341,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     racers.forEach { it.lapStartMs = 0L }
                     gradeLaunches()
                     events += RaceEvent.GreenLight
+                    // A 1-lap race is on its final lap from the green.
+                    if (config.laps == 1 &&
+                        config.mode != RaceMode.ELIMINATION) {
+                        racers.forEach { events += RaceEvent.FinalLap(it.id) }
+                    }
                 }
                 camera.update(player().body, dt)
                 return // cars held on the grid
@@ -525,7 +530,29 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             events += RaceEvent.CarFinished(racer.id, racer.finishPosition, raceTimeMs)
         } else {
             racer.lap += 1
+            if (racer.lap >= config.laps &&
+                config.mode != RaceMode.ELIMINATION) {
+                events += RaceEvent.FinalLap(racer.id)
+            }
         }
+    }
+
+    /** Live delta vs the car's best for its current timing sector:
+     *  sector time elapsed minus the best sector scaled by progress
+     *  through the sector (same boundaries the splits trigger on).
+     *  Null before a best exists or once out of the race. */
+    private fun liveDeltaMs(racer: Racer): Long? {
+        if (phase == RacePhase.COUNTDOWN || racer.finished ||
+            racer.eliminated) return null
+        val sector = racer.timingSector.coerceIn(1, 3)
+        val best = racer.bestSectorMs[sector - 1] ?: return null
+        val sectorLength = track.length / 3f
+        if (sectorLength <= 0f) return null
+        val sectorStart = racer.lapBaseProgress + sectorLength * (sector - 1)
+        val fraction = ((racer.totalProgress - sectorStart) / sectorLength)
+            .coerceIn(0f, 1f)
+        val elapsed = (raceTimeMs - racer.sectorStartMs).coerceAtLeast(0L)
+        return elapsed - (best * fraction).toLong()
     }
 
     /**
@@ -785,6 +812,13 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     styleScore = racer.styleScore,
                     overtakes = racer.overtakes,
                     nearMisses = racer.nearMisses,
+                    isFinalLap = config.mode != RaceMode.ELIMINATION &&
+                        !racer.finished && !racer.eliminated &&
+                        racer.lap >= config.laps,
+                    liveDeltaMs = liveDeltaMs(racer),
+                    theoreticalBestLapMs =
+                        if (racer.bestSectorMs.all { it != null })
+                            racer.bestSectorMs.sumOf { it!! } else null,
                 )
             },
             camera = camera.current(),
@@ -831,6 +865,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             fastestLapMs = fastestLapMs,
             fastestLapCarId = fastestLapCarId,
             difficulty = config.difficulty,
+            leaderCarId = ordered.firstOrNull()?.id,
         )
     }
 
