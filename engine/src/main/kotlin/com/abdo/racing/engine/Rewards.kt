@@ -18,6 +18,10 @@ data class Settlement(
     val levelAfter: Int,
     val newAchievements: List<Achievement>,
     val updatedStats: PlayerStats,
+    /** Bonus coins from overtake/near-miss style points (capped). */
+    val styleCoins: Int = 0,
+    /** Bonus coins for holding the race's fastest lap. */
+    val fastestLapCoins: Int = 0,
 ) {
     val leveledUp: Boolean get() = levelAfter > levelBefore
 }
@@ -30,14 +34,21 @@ object RaceSettlement {
         mode: RaceMode,
         driftScore: Long = 0L,
         unlockedAchievementIds: Set<String> = emptySet(),
+        /** Player style points (CarSnapshot.styleScore). */
+        styleScore: Long = 0L,
+        /** Player holds the race fastest lap at the finish. */
+        playerFastestLap: Boolean = false,
     ): Settlement {
         val placement = RaceRewards.coinsFor(positionInRace, fieldSize, mode)
         val drift = if (mode == RaceMode.DRIFT) RaceRewards.driftBonus(driftScore) else 0
+        val style = RaceDirector.styleCoins(styleScore)
+        val fastest = if (playerFastestLap) RaceDirector.FASTEST_LAP_COINS else 0
         val xp = Progression.xpFor(positionInRace, mode)
         // Apply the race first (coins included) so coin/XP achievements
         // earned by THIS race unlock in the same settlement.
         var updated = stats.applyRace(positionInRace, mode, driftScore)
-            .copy(coinsEarned = stats.coinsEarned + placement + drift)
+            .copy(coinsEarned = stats.coinsEarned + placement + drift +
+                style + fastest)
         val fresh = Achievements.newlyEarned(updated, unlockedAchievementIds)
         val achievementCoins = fresh.sumOf { it.rewardCoins }
         if (achievementCoins > 0) {
@@ -47,12 +58,14 @@ object RaceSettlement {
             placementCoins = placement,
             driftCoins = drift,
             achievementCoins = achievementCoins,
-            totalCoins = placement + drift + achievementCoins,
+            totalCoins = placement + drift + achievementCoins + style + fastest,
             xpGained = xp,
             levelBefore = Progression.levelForXp(stats.xp),
             levelAfter = Progression.levelForXp(updated.xp),
             newAchievements = fresh,
             updatedStats = updated,
+            styleCoins = style,
+            fastestLapCoins = fastest,
         )
     }
 }

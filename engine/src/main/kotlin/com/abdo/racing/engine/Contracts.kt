@@ -438,6 +438,13 @@ data class CarSnapshot(
      *  negative) or the brake input is in its reverse zone at a crawl.
      *  Renderer draws the white lamp; ui/ can beep/haptic on entry. */
     val reverseLight: Boolean = false,
+    /** Style points from clean overtakes / near misses (player only;
+     *  0 for AI). Settlement turns them into capped bonus coins. */
+    val styleScore: Long = 0L,
+    /** Awarded overtakes so far (player only; see RaceEvent.Overtake). */
+    val overtakes: Int = 0,
+    /** Of those, close passes at speed (player only). */
+    val nearMisses: Int = 0,
 )
 
 /** One row of the live/final classification (result screen + HUD tower). */
@@ -514,6 +521,11 @@ data class RaceSnapshot(
     val upcomingWeather: Weather? = null,
     /** Dynamic weather only: ms until the flip (null like above). */
     val weatherChangeInMs: Long? = null,
+    /** Fastest completed lap of the race so far (null before the first
+     *  lap is completed); HUD purple-sector style banner. */
+    val fastestLapMs: Long? = null,
+    /** Car holding [fastestLapMs] (null like above). */
+    val fastestLapCarId: Int? = null,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }
@@ -548,6 +560,18 @@ sealed interface RaceEvent {
     data class BarrelExploded(val carId: Int, val position: Vec2) : RaceEvent
     /** Dynamic weather flipped; wetness (and grip) follow gradually. */
     data class WeatherChanged(val weather: Weather) : RaceEvent
+    /** Player cleanly passed [opponentId] at speed and earned [points]
+     *  style points; [nearMiss] = close pass (extra points). At most
+     *  one award per opponent per 10s, so yo-yoing cannot farm it. */
+    data class Overtake(val opponentId: Int, val points: Int,
+        val nearMiss: Boolean = false) : RaceEvent
+    /** Player's race position settled at [position] (held ~0.6s, so
+     *  pack flicker never banners); [gained] = moved up the order. */
+    data class PlayerPositionChanged(val position: Int,
+        val gained: Boolean) : RaceEvent
+    /** A car took the race's fastest lap (fires for the first completed
+     *  lap too, and again whenever the holder changes). */
+    data class FastestLap(val carId: Int, val lapMs: Long) : RaceEvent
 }
 
 /**

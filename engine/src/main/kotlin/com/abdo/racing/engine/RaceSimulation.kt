@@ -55,6 +55,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var startQuality = StartQuality.NONE
         /** AI rev target held through the countdown (player revs live). */
         var launchRevTarget = 0.7f
+        // Race-director style scoring (player only; AI stays 0).
+        var styleScore = 0L
+        var overtakes = 0
+        var nearMisses = 0
     }
 
     private val track = Track(config.track)
@@ -79,6 +83,15 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     // Replay recording: one packed quantized input per fixed step.
     private val recordedSteps = mutableListOf<Int>()
     private var pendingResetRecord = false
+    // Race director: fastest lap holder, per-opponent progress gaps for
+    // overtake crossing detection, award cooldowns, settled position.
+    private var fastestLapMs: Long? = null
+    private var fastestLapCarId: Int? = null
+    private val prevGapByOpponent = mutableMapOf<Int, Float>()
+    private val lastStyleAwardMs = mutableMapOf<Int, Long>()
+    private var announcedPosition = 0
+    private var pendingPosition = 0
+    private var pendingSinceMs = 0L
 
     init { reset() }
 
@@ -263,6 +276,13 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         scheduleWeatherChange(0L)
         recordedSteps.clear()
         pendingResetRecord = false
+        fastestLapMs = null
+        fastestLapCarId = null
+        prevGapByOpponent.clear()
+        lastStyleAwardMs.clear()
+        announcedPosition = rankings().getValue(player().id)
+        pendingPosition = announcedPosition
+        pendingSinceMs = 0L
         events.clear()
         camera.reset(player().body)
     }
@@ -366,6 +386,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         if (config.mode == RaceMode.ELIMINATION && phase == RacePhase.RACING) {
             updateElimination()
         }
+        updateRaceDirector()
 
         for (hit in Collision.resolveCars(bodies)) {
             // resolveCars indexes bodies in racer order, ids match slots.
@@ -488,6 +509,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             val isBest = racer.bestLapMs == null || lapMs < racer.bestLapMs!!
             if (isBest) racer.bestLapMs = lapMs
             events += RaceEvent.LapCompleted(racer.id, racer.lap, lapMs, isBest)
+            if (fastestLapMs == null || lapMs < fastestLapMs!!) {
+                fastestLapMs = lapMs
+                fastestLapCarId = racer.id
+                events += RaceEvent.FastestLap(racer.id, lapMs)
+            }
         }
         if (racer.lap >= config.laps) {
             racer.finished = true
@@ -520,6 +546,64 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                 racer.driftGraceLeft -= dt
                 if (racer.driftGraceLeft <= 0f) racer.driftCombo = 1f
             }
+        }
+    }
+
+    /**
+     * Race director: player overtake / near-miss style points and the
+     * settled-position banner. A pass counts when the player's race
+     * progress crosses an opponent's at speed, on the road, facing the
+     * right way — progress-based, so it stays true through corners
+     * and lap wraps, and reset-to-track (same progress) cannot fake
+     * one. One award per opponent per cooldown stops yo-yo farming;
+     * gaps keep updating through ineligible moments so a later clean
+     * crossing is judged fresh. Position banners only after the new
+     * place holds, so side-by-side flicker stays silent.
+     */
+    private fun updateRaceDirector() {
+        if (phase != RacePhase.RACING) return
+        val p = player()
+        if (p.finished || p.eliminated) return
+        val position = rankings().getValue(p.id)
+        when {
+            position == announcedPosition -> pendingPosition = position
+            position != pendingPosition -> {
+                pendingPosition = position
+                pendingSinceMs = raceTimeMs
+            }
+            raceTimeMs - pendingSinceMs >= RaceDirector.POSITION_SETTLE_MS -> {
+                val gained = position < announcedPosition
+                announcedPosition = position
+                events += RaceEvent.PlayerPositionChanged(position, gained)
+            }
+        }
+        val eligible = !p.body.offTrack && !p.wrongWay &&
+            p.body.forwardSpeed >= RaceDirector.MIN_OVERTAKE_SPEED
+        for (other in racers) {
+            if (other.isPlayer) continue
+            if (other.finished || other.eliminated) {
+                prevGapByOpponent.remove(other.id)
+                continue
+            }
+            val gap = other.totalProgress - p.totalProgress
+            val prev = prevGapByOpponent.put(other.id, gap)
+            if (!eligible || prev == null || prev <= 0f || gap > 0f) continue
+            val lastAward = lastStyleAwardMs[other.id]
+            if (lastAward != null &&
+                raceTimeMs - lastAward < RaceDirector.AWARD_COOLDOWN_MS
+            ) continue
+            val lateral = abs((other.body.position - p.body.position)
+                .dot(p.body.forward.perp()))
+            val points = RaceDirector.overtakePoints(
+                lateral, p.body.forwardSpeed)
+            if (points <= 0) continue
+            val nearMiss = RaceDirector.isNearMiss(
+                lateral, p.body.forwardSpeed)
+            lastStyleAwardMs[other.id] = raceTimeMs
+            p.styleScore += points
+            p.overtakes += 1
+            if (nearMiss) p.nearMisses += 1
+            events += RaceEvent.Overtake(other.id, points, nearMiss)
         }
     }
 
@@ -695,6 +779,9 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                         0f else racer.body.brakeLight01,
                     reverseLight = !racer.finished && !racer.eliminated &&
                         racer.body.reverseLight,
+                    styleScore = racer.styleScore,
+                    overtakes = racer.overtakes,
+                    nearMisses = racer.nearMisses,
                 )
             },
             camera = camera.current(),
@@ -738,6 +825,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             weatherChangeInMs = if (config.dynamicWeather &&
                 phase == RacePhase.RACING
             ) (nextWeatherChangeAtMs - raceTimeMs).coerceAtLeast(0L) else null,
+            fastestLapMs = fastestLapMs,
+            fastestLapCarId = fastestLapCarId,
         )
     }
 

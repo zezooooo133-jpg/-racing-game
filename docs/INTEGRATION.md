@@ -310,3 +310,28 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
   لصوت/اهتزاز: صرير فرامل على قد `brakeLight01` وسرعة العربية،
   وصفارة/اهتزاز قصير عند دخول `reverseLight` للاعب، ومؤشر
   ريفرس في HUD. إضافات بقيم افتراضية فلا تكسر ui/.
+
+## مخرج السباق: تجاوزات وأسلوب وأسرع لفة (إضافة 2026-12-24)
+- تجاوز نظيف بسرعة على الطريق بيكسب اللاعب نقاط أسلوب:
+  `car.styleScore` و`car.overtakes` و`car.nearMisses` (للاعب بس،
+  الـAI صفر دايمًا) وحدث `RaceEvent.Overtake(opponentId, points,
+  nearMiss)` لبانر «تجاوز +١٠٠» / «اقتراب خطير +٢٥٠». التجاوز
+  بيتحسب بعبور تقدم السباق فبيفضل صح في المنعطفات ولف اللفات،
+  وإعادة العربية للمسار ما تقدرش تزوره. مكافأة واحدة لكل خصم
+  كل ١٠ ثواني فالذهاب والإياب جنب نفس العربية ما بيزرعش نقاط،
+  والزحف جنب عربيات واقفة أو التجاوز بره الطريق/عكس الاتجاه
+  ما بيكسبش حاجة. الاقتراب الخطير = مرور قريب (١.٨..٣.٤م من
+  مركز لمركز) بسرعة ١٨م/ث+.
+- `RaceEvent.PlayerPositionChanged(position, gained)`: مركز
+  اللاعب استقر على قيمة جديدة بعد ما ثبت ~٠.٦ ثانية، فاهتزاز
+  المراكز جنب بعض ما بيطلعش بانرات كاذبة. ui/ يبنر المكسب
+  ويهدي الخسارة.
+- أسرع لفة في السباق: `snap.fastestLapMs` و`snap.fastestLapCarId`
+  (null قبل أول لفة مكتملة) وحدث `RaceEvent.FastestLap(carId,
+  lapMs)` كل ما الحامل يتغير (بما فيها أول لفة مكتملة).
+- التسوية: مرر `styleScore = snap.player.styleScore` و
+  `playerFastestLap = snap.fastestLapCarId == snap.player.id`
+  لـ `RaceSettlement.settle` فتطلع `styleCoins` (نقاط/١٠ بسقف
+  ٤٠٠) و`fastestLapCoins` (٢٥٠) جوه `totalCoins` و`coinsEarned`
+  من نفس النداء. من غيرهم التسوية زي ما كانت بالظبط.
+  إضافات بقيم افتراضية فلا تكسر ui/.

@@ -1241,4 +1241,99 @@ class EngineTest {
         assertTrue(sawAiBraking,
             "AI brake lights fire braking for corners at speed")
     }
+
+    @Test
+    fun `overtake scoring needs speed and near miss needs a close fast pass`() {
+        // Crawling past parked traffic earns nothing.
+        assertEquals(0, RaceDirector.overtakePoints(2.5f, 8f))
+        // Clean pass at speed, wide of the other car: base points.
+        assertEquals(RaceDirector.OVERTAKE_POINTS,
+            RaceDirector.overtakePoints(6f, 30f))
+        // Close pass at pace: near-miss bonus on top.
+        assertEquals(RaceDirector.OVERTAKE_POINTS + RaceDirector.NEAR_MISS_BONUS,
+            RaceDirector.overtakePoints(2.5f, 30f))
+        assertTrue(RaceDirector.isNearMiss(-2.5f, 30f), "either side counts")
+        // Close but slow is not a near miss; touching distance neither.
+        assertTrue(!RaceDirector.isNearMiss(2.5f, 15f))
+        assertTrue(!RaceDirector.isNearMiss(1.2f, 30f))
+        assertTrue(!RaceDirector.isNearMiss(5f, 30f))
+        // Style coins: capped, never negative.
+        assertEquals(0, RaceDirector.styleCoins(-500))
+        assertEquals(25, RaceDirector.styleCoins(250))
+        assertEquals(400, RaceDirector.styleCoins(1_000_000))
+    }
+
+    @Test
+    fun `passing the field earns style points position banner and fastest lap`() {
+        val engine = RaceEngine.create(RaceConfig(
+            mode = RaceMode.QUICK_RACE, track = TrackCatalog.OVAL,
+            playerCar = CarCatalog.HYPER, opponentCount = 5,
+            aiSkill = 0.05f, laps = 99, countdownSeconds = 0f, seed = 42L))
+        val events = mutableListOf<RaceEvent>()
+        // Test autopilot: aim at a centerline point ahead of the car.
+        repeat(60 * 90) {
+            val snap = engine.snapshot()
+            val p = snap.player
+            val nearestIdx = snap.trackCenterline.indices.minByOrNull {
+                snap.trackCenterline[it].distanceTo(p.position)
+            } ?: 0
+            val target = snap.trackCenterline[
+                (nearestIdx + 6) % snap.trackCenterline.size]
+            val desired = kotlin.math.atan2(
+                target.y - p.position.y, target.x - p.position.x)
+            val diff = wrapAngle(desired - p.heading)
+            engine.step(1f / 60f, PlayerInput(
+                throttle = if (kotlin.math.abs(diff) > 0.7f) 0.3f else 1f,
+                steer = clamp(diff * 2f, -1f, 1f),
+                brake = if (kotlin.math.abs(diff) > 0.9f) 0.6f else 0f))
+            events += engine.drainEvents()
+        }
+        val snap = engine.snapshot()
+        val overtakes = events.filterIsInstance<RaceEvent.Overtake>()
+        assertTrue(overtakes.isNotEmpty(),
+            "hyper car on weak AI must pass someone: pos=${snap.player.positionInRace}")
+        assertEquals(overtakes.size, snap.player.overtakes)
+        assertEquals(overtakes.sumOf { it.points }.toLong(),
+            snap.player.styleScore, "style score is exactly the awarded points")
+        assertTrue(snap.player.nearMisses <= snap.player.overtakes)
+        assertTrue(snap.cars.filter { !it.isPlayer }
+            .all { it.styleScore == 0L && it.overtakes == 0 },
+            "style scoring is player-only")
+        // No opponent re-awarded inside the cooldown window is implied
+        // by construction; position banner fired for a settled gain.
+        assertTrue(events.filterIsInstance<RaceEvent.PlayerPositionChanged>()
+            .any { it.gained }, "settled position gain banners")
+        // Fastest lap: holder matches the best completed lap on track.
+        assertTrue(snap.fastestLapMs != null, "a lap completed in 90s")
+        assertEquals(snap.cars.mapNotNull { it.bestLapMs }.minOrNull(),
+            snap.fastestLapMs)
+        assertEquals(snap.fastestLapMs,
+            snap.cars.first { it.id == snap.fastestLapCarId }.bestLapMs)
+        assertTrue(events.any { it is RaceEvent.FastestLap })
+        // Restart wipes director state with the grid.
+        engine.restart()
+        val fresh = engine.snapshot()
+        assertEquals(0L, fresh.player.styleScore)
+        assertEquals(null, fresh.fastestLapMs)
+        assertEquals(null, fresh.fastestLapCarId)
+    }
+
+    @Test
+    fun `settlement pays style and fastest lap bonuses capped`() {
+        val allUnlocked = Achievements.ALL.map { it.id }.toSet()
+        val s = RaceSettlement.settle(PlayerStats(races = 5), 2, 6,
+            RaceMode.QUICK_RACE, unlockedAchievementIds = allUnlocked,
+            styleScore = 1_000, playerFastestLap = true)
+        assertEquals(100, s.styleCoins)
+        assertEquals(RaceDirector.FASTEST_LAP_COINS, s.fastestLapCoins)
+        assertEquals(s.placementCoins + s.styleCoins + s.fastestLapCoins,
+            s.totalCoins)
+        assertEquals(s.totalCoins.toLong(), s.updatedStats.coinsEarned)
+        // Defaults keep old callers identical: no style, no bonus.
+        val plain = RaceSettlement.settle(PlayerStats(races = 5), 2, 6,
+            RaceMode.QUICK_RACE, unlockedAchievementIds = allUnlocked)
+        assertEquals(0, plain.styleCoins)
+        assertEquals(0, plain.fastestLapCoins)
+        assertEquals(plain.placementCoins, plain.totalCoins)
+    }
 }
