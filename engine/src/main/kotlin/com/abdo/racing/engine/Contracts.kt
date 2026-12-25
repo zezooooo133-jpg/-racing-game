@@ -342,6 +342,37 @@ enum class Difficulty(
         mistakeScale = 0.4f, rewardMultiplier = 1.6f),
 }
 
+/**
+ * Optional driving assists for touch play (ui/ settings toggles).
+ * All off by default, so a race without them behaves exactly as
+ * before. Assists shape the player's input inside the simulation
+ * (never the AI's), derive only from simulation state, and are
+ * recorded in replays, so playback assists identically.
+ * Steering/brake assist stand down in DRIFT mode, where sliding is
+ * the point; auto-accelerate still applies there. None of them act
+ * during the countdown, so launch revs stay the player's own.
+ */
+data class DrivingAssists(
+    /** 0 = off .. 1 = strong: blends steering toward the road ahead.
+     *  The player's own steering always keeps the larger say, and
+     *  full opposite lock still wins most of the wheel. */
+    val steeringAssist: Float = 0f,
+    /** Brake for corners the player is arriving at too fast for
+     *  (curvature + grip + tire wear, like the AI's estimate). */
+    val brakeAssist: Boolean = false,
+    /** Full throttle unless the player brakes or handbrakes, so
+     *  touch play is steering + brake only. */
+    val autoAccelerate: Boolean = false,
+) {
+    companion object {
+        val OFF = DrivingAssists()
+        /** One-toggle casual preset for ui/ ("مساعدات القيادة"). */
+        val CASUAL = DrivingAssists(
+            steeringAssist = 0.85f, brakeAssist = true,
+            autoAccelerate = true)
+    }
+}
+
 data class RaceConfig(
     val mode: RaceMode = RaceMode.QUICK_RACE,
     val track: TrackSpec = TrackCatalog.CITY_LOOP,
@@ -383,6 +414,9 @@ data class RaceConfig(
      *  recording, inputs are quantized to 1% steps before physics so
      *  the recording is exactly what was simulated. */
     val recordReplay: Boolean = true,
+    /** Driving assists for the player (see [DrivingAssists]);
+     *  default all-off keeps legacy behaviour exactly. */
+    val assists: DrivingAssists = DrivingAssists.OFF,
 ) {
     /** AI skill centre actually used (preset wins over [aiSkill]). */
     val effectiveAiSkill: Float get() = difficulty?.aiSkill ?: aiSkill
@@ -551,6 +585,12 @@ data class CarSnapshot(
      *  [yellowFlag]; ui/ can ring it on the minimap / warn its
      *  driver to get moving or reset to track. */
     val hazard: Boolean = false,
+    /** Brake assist is braking for a corner right now (player only;
+     *  HUD cue so the intervention is never silent). */
+    val assistBraking: Boolean = false,
+    /** Steering-assist contribution this step, -1..1 (player only,
+     *  0 = not intervening); ui/ can lean a wheel/HUD cue by it. */
+    val assistSteer: Float = 0f,
 ) {
     /** True while the car has hit nothing and stayed on the road. */
     val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L
@@ -677,6 +717,8 @@ data class RaceSnapshot(
     /** Car currently leading the classification (null only in empty
      *  previews); HUD tower / leader banner without scanning cars. */
     val leaderCarId: Int? = null,
+    /** Assists this race runs (HUD badge / settings echo). */
+    val assists: DrivingAssists = DrivingAssists.OFF,
 ) {
     val player: CarSnapshot get() = cars.first { it.isPlayer }
 }

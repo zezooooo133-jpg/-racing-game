@@ -1974,4 +1974,96 @@ class EngineTest {
             AiPersonality.AGGRESSIVE.cautionSpeedFactor <
             AiPersonality.RECKLESS.cautionSpeedFactor)
     }
+
+    @Test
+    fun `assists off by default and auto accelerate yields to brake`() {
+        assertEquals(DrivingAssists.OFF, RaceConfig().assists)
+        assertTrue(DrivingAssists.CASUAL.steeringAssist in 0f..1f &&
+            DrivingAssists.CASUAL.brakeAssist &&
+            DrivingAssists.CASUAL.autoAccelerate)
+        // Auto-accelerate never revs the countdown: launch stays manual.
+        val grid = RaceEngine.create(RaceConfig(
+            mode = RaceMode.TIME_TRIAL, countdownSeconds = 3f,
+            assists = DrivingAssists(autoAccelerate = true)))
+        repeat(60) { grid.step(1f / 60f, PlayerInput()) }
+        assertTrue(grid.snapshot().player.engineRpm01 < 0.3f,
+            "no auto rev on the grid: ${grid.snapshot().player.engineRpm01}")
+        // No throttle input at all, yet the car drives; brake wins.
+        val race = RaceEngine.create(RaceConfig(
+            mode = RaceMode.TIME_TRIAL, countdownSeconds = 0f,
+            assists = DrivingAssists(autoAccelerate = true)))
+        repeat(60 * 5) { race.step(1f / 60f, PlayerInput()) }
+        val driven = race.snapshot().player
+        assertTrue(driven.forwardSpeed > 10f,
+            "auto-accelerate drove with no input: ${driven.forwardSpeed}")
+        assertEquals(DrivingAssists(autoAccelerate = true),
+            race.snapshot().assists)
+        repeat(60 * 2) {
+            race.step(1f / 60f, PlayerInput(brake = 1f))
+        }
+        assertTrue(race.snapshot().player.forwardSpeed <
+            driven.forwardSpeed - 8f,
+            "player brake overrides auto-accelerate")
+    }
+
+    @Test
+    fun `steering and brake assist keep a no-input driver on the road`() {
+        fun run(assists: DrivingAssists): Triple<Int, Float, Boolean> {
+            val race = RaceEngine.create(RaceConfig(
+                mode = RaceMode.TIME_TRIAL, track = TrackCatalog.CITY_LOOP,
+                laps = 5, countdownSeconds = 0f, seed = 42L,
+                assists = assists))
+            var sawBraking = false
+            var sawSteerHelp = false
+            repeat(60 * 45) {
+                // Flat out, hands off the wheel: worst-case touch play.
+                race.step(1f / 60f, PlayerInput(throttle = 1f))
+                val player = race.snapshot().player
+                if (player.assistBraking) sawBraking = true
+                if (kotlin.math.abs(player.assistSteer) > 0.01f) {
+                    sawSteerHelp = true
+                }
+            }
+            val player = race.snapshot().player
+            return Triple(player.collisionCount, player.distanceMeters,
+                sawBraking && sawSteerHelp)
+        }
+        val (assistedHits, assistedDistance, intervened) =
+            run(DrivingAssists.CASUAL)
+        val (plainHits, plainDistance, plainIntervened) =
+            run(DrivingAssists.OFF)
+        assertTrue(intervened, "assist braking + steering both intervened")
+        assertTrue(!plainIntervened, "no intervention without assists")
+        assertTrue(assistedHits < plainHits,
+            "assisted wall hits $assistedHits vs plain $plainHits")
+        assertTrue(assistedDistance > plainDistance,
+            "assisted covered ${assistedDistance}m vs plain ${plainDistance}m")
+    }
+
+    @Test
+    fun `replay records assists and old files decode unassisted`() {
+        val race = RaceEngine.create(RaceConfig(
+            mode = RaceMode.TIME_TRIAL, laps = 5, countdownSeconds = 0f,
+            assists = DrivingAssists.CASUAL))
+        repeat(60 * 20) { race.step(1f / 60f, PlayerInput()) }
+        val live = race.snapshot().player.position
+        val replay = race.replay()!!
+        assertEquals(DrivingAssists.CASUAL, replay.assists)
+        val decoded = RaceReplay.decode(replay.encode())!!
+        assertEquals(DrivingAssists.CASUAL, decoded.assists)
+        val player = RaceReplayPlayer(decoded)
+        var guard = 0
+        while (!player.isFinished && guard++ < 60 * 30) {
+            player.step(1f / 60f)
+        }
+        assertEquals(live, player.snapshot().player.position,
+            "assisted replay lands exactly where the live race did")
+        // A pre-assists recording (no assists line) still decodes,
+        // unassisted exactly as it was driven.
+        val legacy = replay.encode().lines()
+            .filter { !it.startsWith("assists=") }
+            .joinToString("\n")
+        assertEquals(DrivingAssists.OFF,
+            RaceReplay.decode(legacy)!!.assists)
+    }
 }

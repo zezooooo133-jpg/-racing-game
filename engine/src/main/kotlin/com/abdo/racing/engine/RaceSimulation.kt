@@ -86,6 +86,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         // Tire-wear thresholds already announced (50% / 80%), so
         // RaceEvent.TireWorn fires once per car per threshold.
         var tireWornAnnounced = 0
+        // Driving-assist intervention this step (player only), for
+        // the snapshot HUD cue; cleared whenever assist stands down.
+        var assistBraking = false
+        var assistSteer = 0f
     }
 
     private val track = Track(config.track)
@@ -393,7 +397,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             val input = when {
                 racer.finished || racer.eliminated ->
                     PlayerInput(throttle = 0.35f) // cool-down cruise, out of the race
-                racer.isPlayer -> playerInput
+                racer.isPlayer -> assistedPlayerInput(racer, playerInput)
                 else -> racer.ai!!.drive(
                     racer.body, racer.nearest!!, track, bodies,
                     playerTotal, racer.totalProgress, dt,
@@ -468,6 +472,86 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         if (phase == RacePhase.RACING && (player().finished || player().eliminated)) {
             phase = RacePhase.FINISHED
         }
+    }
+
+    /**
+     * Driving assists (see [DrivingAssists]): shape the player's raw
+     * input inside the simulation so replays (which record the raw
+     * input + the assists config) reproduce the same help. Steering
+     * assist blends toward a centerline point ahead, scaled so the
+     * player's own lock keeps the larger say; brake assist brakes
+     * for curvature ahead using the AI's corner-speed estimate
+     * (grip and tire wear included, a touch conservative);
+     * auto-accelerate holds full throttle until brake/handbrake.
+     * Steering/brake assist stand down in DRIFT mode, while
+     * handbraking, reversing or crawling — sliding and manoeuvring
+     * stay fully the player's. Intervention is exposed on the
+     * snapshot (assistBraking/assistSteer), never silent.
+     */
+    private fun assistedPlayerInput(
+        racer: Racer, raw: PlayerInput,
+    ): PlayerInput {
+        val assists = config.assists
+        racer.assistBraking = false
+        racer.assistSteer = 0f
+        if (assists == DrivingAssists.OFF) return raw
+        var steer = clamp(raw.steer, -1f, 1f)
+        var throttle = clamp(raw.throttle, 0f, 1f)
+        var brake = clamp(raw.brake, 0f, 1f)
+        if (assists.autoAccelerate && brake < 0.05f && !raw.handbrake) {
+            throttle = 1f
+        }
+        val body = racer.body
+        val nearest = racer.nearest
+        val sliding = config.mode == RaceMode.DRIFT || raw.handbrake
+        if (nearest != null && !sliding && body.forwardSpeed > 3f) {
+            val speed = body.forwardSpeed
+            val strength = assists.steeringAssist.coerceIn(0f, 1f)
+            if (strength > 0f) {
+                val lookAhead = clamp(12f + speed * 0.55f, 12f, 45f)
+                val (linePoint, _) =
+                    track.pointAt(nearest.progress + lookAhead)
+                val headingError = wrapAngle(
+                    (linePoint - body.position).angle() - body.heading)
+                // Only help while roughly facing the road; a spun or
+                // wrong-way car is the player's to recover (or reset).
+                if (kotlin.math.abs(headingError) < 1.2f) {
+                    val wanted = clamp(headingError * 1.6f, -1f, 1f)
+                    val contribution = wanted * strength *
+                        (1f - kotlin.math.abs(steer) * 0.65f)
+                    racer.assistSteer = contribution
+                    steer = clamp(steer + contribution, -1f, 1f)
+                }
+            }
+            if (assists.brakeAssist) {
+                // Same curvature estimate the AI brakes by, with a
+                // slightly smaller lateral-accel budget so the help
+                // arrives before the corner, not in it.
+                val sampleDist = (14f + speed * 1.1f) * 2.2f
+                val (_, tangentFar) =
+                    track.pointAt(nearest.progress + sampleDist)
+                val curvature = kotlin.math.abs(wrapAngle(
+                    tangentFar.angle() - nearest.tangent.angle()))
+                if (curvature >= 0.02f) {
+                    val radius = sampleDist / curvature
+                    val grip = gripMultiplier *
+                        TireWear.gripMultiplier(body.tireWear01)
+                    val cornerSpeed = kotlin.math.sqrt(
+                        17f * clamp(grip, 0.3f, 1.2f) * radius)
+                    if (speed > cornerSpeed + 2f) {
+                        val needed = clamp(
+                            (speed - cornerSpeed) / 14f, 0.25f, 1f)
+                        if (needed > brake) {
+                            brake = needed
+                            throttle = 0f
+                            racer.assistBraking = true
+                        }
+                    }
+                }
+            }
+        }
+        return PlayerInput(steer = steer, throttle = throttle,
+            brake = brake, nitro = raw.nitro, handbrake = raw.handbrake)
     }
 
     /**
@@ -1079,6 +1163,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     blueFlag = racer.blueFlag,
                     yellowFlag = racer.yellowFlag,
                     hazard = racer.hazard,
+                    assistBraking = racer.isPlayer &&
+                        !racer.finished && !racer.eliminated &&
+                        racer.assistBraking,
+                    assistSteer = if (racer.isPlayer &&
+                        !racer.finished && !racer.eliminated)
+                        racer.assistSteer else 0f,
                 )
             },
             camera = camera.current(),
@@ -1139,6 +1229,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             fastestLapCarId = fastestLapCarId,
             difficulty = config.difficulty,
             leaderCarId = ordered.firstOrNull()?.id,
+            assists = config.assists,
         )
     }
 

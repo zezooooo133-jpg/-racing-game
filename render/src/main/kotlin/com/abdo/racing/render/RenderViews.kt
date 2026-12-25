@@ -388,6 +388,22 @@ class RaceRenderView @JvmOverloads constructor(
             c.drawRect(w * 0.02f, top, w * 0.02f + stripW * 0.08f,
                 top + stripH, paint)
         }
+        if (snap.phase == RacePhase.RACING && snap.player.assistBraking) {
+            // Brake-assist strip top-left (stacked below the flag
+            // strips): the assist is braking for a corner, so the
+            // intervention is visible, never silent. Cheap rects.
+            val stripW = min(w, h) * 0.26f
+            val stripH = min(w, h) * 0.035f
+            val top = h * 0.03f +
+                (if (snap.player.isFinalLap) min(w, h) * 0.055f else 0f) +
+                (if (snap.player.blueFlag) min(w, h) * 0.045f else 0f) +
+                (if (snap.player.yellowFlag) min(w, h) * 0.045f else 0f)
+            paint.color = 0xE60E7C86.toInt()
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW, top + stripH, paint)
+            paint.color = 0xE6FFFFFF.toInt()
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW * 0.08f,
+                top + stripH, paint)
+        }
         drawMinimap(c, w, h, snap)
         if (snap.paused) { // frozen race under ui/ pause menu
             paint.color = 0x66000000.toInt()

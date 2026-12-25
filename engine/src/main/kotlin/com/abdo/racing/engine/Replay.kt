@@ -79,6 +79,11 @@ data class RaceReplay(
      *  null for recordings made before presets existed). Playback
      *  must bend/mistake exactly like the live race did. */
     val difficulty: Difficulty? = null,
+    /** Driving assists the race ran (all-off for recordings made
+     *  before assists existed). Recorded inputs are the player's
+     *  raw inputs, so playback needs the same assists to shape
+     *  them identically. */
+    val assists: DrivingAssists = DrivingAssists.OFF,
     /** One packed input per fixed step (see packReplayStep). */
     val steps: List<Int>,
     /** Reset-to-track pressed after the last recorded step. */
@@ -97,6 +102,7 @@ data class RaceReplay(
         fogDensity = fogDensity, dynamicWeather = dynamicWeather,
         weatherChangeSeconds = weatherChangeSeconds,
         difficulty = difficulty,
+        assists = assists,
         recordReplay = false, // playback does not re-record itself
     )
 
@@ -121,6 +127,8 @@ data class RaceReplay(
         out.appendLine("dynamicWeather=$dynamicWeather")
         out.appendLine("weatherChange=$weatherChangeSeconds")
         out.appendLine("difficulty=${difficulty ?: ""}")
+        out.appendLine("assists=${assists.steeringAssist}," +
+            "${assists.brakeAssist},${assists.autoAccelerate}")
         out.appendLine("trailingReset=$trailingReset")
         out.appendLine("stepCount=${steps.size}")
         out.appendLine("checksum=${checksum(steps)}")
@@ -182,6 +190,7 @@ data class RaceReplay(
                 dynamicWeather = config.dynamicWeather,
                 weatherChangeSeconds = config.weatherChangeSeconds,
                 difficulty = config.difficulty,
+                assists = config.assists,
                 steps = steps, trailingReset = trailingReset,
             )
 
@@ -285,6 +294,18 @@ data class RaceReplay(
                     // Optional: pre-preset recordings have no line.
                     difficulty = fields["difficulty"]?.ifEmpty { null }
                         ?.let { Difficulty.valueOf(it) },
+                    // Optional: pre-assists recordings have no line
+                    // and play back unassisted, as they were driven.
+                    assists = fields["assists"]?.let { line ->
+                        val parts = line.split(",")
+                        if (parts.size != 3) return null
+                        DrivingAssists(
+                            steeringAssist = parts[0].toFloat()
+                                .coerceIn(0f, 1f),
+                            brakeAssist = parts[1].toBooleanStrict(),
+                            autoAccelerate = parts[2].toBooleanStrict(),
+                        )
+                    } ?: DrivingAssists.OFF,
                     steps = steps,
                     trailingReset = fields["trailingReset"]
                         ?.toBooleanStrict() ?: false,
