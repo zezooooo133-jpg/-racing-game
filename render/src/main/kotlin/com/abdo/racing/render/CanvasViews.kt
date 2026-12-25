@@ -501,10 +501,13 @@ internal class CanvasRaceRenderView @JvmOverloads constructor(
             paint.color = 0x55000000.toInt()
             c.drawOval(RectF(x - s * 0.55f, y - s * 0.08f, x + s * 0.55f, y + s * 0.10f), paint)
         }
-        if (tod == TimeOfDay.NIGHT) {
-            // Headlight pool ahead of the car (cheap radial glow).
+        if (tod != TimeOfDay.DAY) {
+            // Headlight pool ahead of the car (cheap radial glow);
+            // full strength at night, softer at sunset — same rule
+            // as the GL renderer's beams.
+            val pool = if (tod == TimeOfDay.NIGHT) 0x55FFE9A8 else 0x2AFFE9A8
             paint.shader = RadialGradient(x, y + s * 0.35f, s * 1.15f,
-                0x55FFE9A8, 0, Shader.TileMode.CLAMP)
+                pool, 0, Shader.TileMode.CLAMP)
             c.drawOval(RectF(x - s * 0.85f, y - s * 0.05f, x + s * 0.85f, y + s * 0.75f), paint)
             paint.shader = null
         }

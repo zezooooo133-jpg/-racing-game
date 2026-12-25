@@ -500,8 +500,12 @@ internal class GlScene(private val context: Context) {
         drawPointBuffer(verts, GLES20.GL_TRIANGLE_STRIP, true)
     }
 
-    /** verts: x,y,z,r,g,b,a,size per vertex. */
-    private fun drawPointBuffer(verts: FloatArray, mode: Int, soft: Boolean) {
+    /** verts: x,y,z,r,g,b,a,size per vertex. [rawAlpha] draws plain
+     *  triangles with per-vertex alpha (headlight beams): gl_PointCoord
+     *  is only meaningful for GL_POINTS, so the shader skips it. */
+    private fun drawPointBuffer(
+        verts: FloatArray, mode: Int, soft: Boolean, rawAlpha: Boolean = false,
+    ) {
         if (verts.isEmpty()) return
         val buf = ByteBuffer.allocateDirect(verts.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -518,7 +522,8 @@ internal class GlScene(private val context: Context) {
         GLES20.glEnableVertexAttribArray(aSize)
         GLES20.glVertexAttribPointer(aSize, 1, GLES20.GL_FLOAT, false, 32, buf)
         val l = GLES20.glGetUniformLocation(pointProgram, "uSoft")
-        if (l >= 0) GLES20.glUniform1f(l, if (soft) 1f else 0f)
+        if (l >= 0) GLES20.glUniform1f(l,
+            if (rawAlpha) 2f else if (soft) 1f else 0f)
         GLES20.glDrawArrays(mode, 0, verts.size / 8)
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aCol)
@@ -542,6 +547,9 @@ internal class GlScene(private val context: Context) {
             else AI_TINTS[abs(car.id) % AI_TINTS.size]
         // Blob shadow under every car (grounds it even without shadow map)
         if (env.gs.shadows) drawBlobShadow(car, env, spec)
+        // Headlight beams light the road ahead at night/sunset; drawn
+        // before the body so the car occludes the near end naturally.
+        drawHeadlightBeams(car, env, snap, spec)
         for (mesh in gm.meshes) drawMesh(mesh, m, env, tint[0], tint[1], tint[2])
         // Brake / reverse / nitro glow sprites at the rear
         val rearX = car.position.x - cos(car.heading) * spec.lengthMeters * 0.52f
@@ -566,10 +574,17 @@ internal class GlScene(private val context: Context) {
                 rearZ + sin(car.heading) * 0.5f,
                 flame[0], flame[1], flame[2], 0.9f, 44f))
         }
-        if (snap.timeOfDay == TimeOfDay.NIGHT) {
+        if (snap.timeOfDay != TimeOfDay.DAY) {
+            // Two headlamp glows at the front corners (dimmer at sunset).
+            val dim = if (snap.timeOfDay == TimeOfDay.NIGHT) 1f else 0.45f
             val fx = car.position.x + cos(car.heading) * spec.lengthMeters * 0.55f
             val fz = -car.position.y - sin(car.heading) * spec.lengthMeters * 0.55f
-            glows.addAll(listOf(fx, 0.55f, fz, 1f, 0.92f, 0.7f, 0.75f, 30f))
+            val sideX = -sin(car.heading); val sideZ = -cos(car.heading)
+            for (s in floatArrayOf(-0.62f, 0.62f)) {
+                glows.addAll(listOf(
+                    fx + sideX * s, 0.55f, fz + sideZ * s,
+                    1f, 0.92f, 0.7f, 0.75f * dim, 30f))
+            }
         }
         if (glows.isNotEmpty()) {
             GLES20.glUseProgram(pointProgram)
@@ -582,6 +597,71 @@ internal class GlScene(private val context: Context) {
             GLES20.glDepthMask(true)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+    }
+
+    /**
+     * Headlight beams: two additive ground strips per car, widening and
+     * fading with distance, overlapping in the middle so the centre of
+     * the road reads brightest. No per-pixel lights or extra shadow
+     * casters — a handful of triangles per car, sized for Mali-G57.
+     * Full strength at night, softer/shorter at sunset, off by day;
+     * LOW quality shortens the beam and uses fewer segments. A wet
+     * road reflects a little more, like the real pool of light.
+     */
+    private fun drawHeadlightBeams(
+        car: CarSnapshot, env: Env, snap: RaceSnapshot, spec: CarSpec,
+    ) {
+        val strength = when (snap.timeOfDay) {
+            TimeOfDay.NIGHT -> 1f
+            TimeOfDay.SUNSET -> 0.45f
+            TimeOfDay.DAY -> return
+        }
+        val low = env.gs.quality == RenderQuality.LOW
+        val beamLen = (if (low) 16f else 24f) *
+            if (snap.timeOfDay == TimeOfDay.SUNSET) 0.75f else 1f
+        val segments = if (low) 3 else 5
+        val peak = 0.20f * strength * (1f + 0.35f * env.wetness)
+        val fwdX = cos(car.heading); val fwdZ = -sin(car.heading)
+        val sideX = -sin(car.heading); val sideZ = -cos(car.heading)
+        val nose = spec.lengthMeters * 0.5f
+        val verts = ArrayList<Float>(segments * 2 * 6 * 8)
+        fun v(x: Float, z: Float, a: Float) {
+            verts.addAll(listOf(x, 0.045f, z, 1f, 0.90f, 0.68f, a, 1f))
+        }
+        for (side in floatArrayOf(-1f, 1f)) {
+            val lampOff = side * spec.widthMeters * 0.32f
+            for (i in 0 until segments) {
+                val t0 = i / segments.toFloat()
+                val t1 = (i + 1) / segments.toFloat()
+                fun corner(t: Float, edge: Float): Pair<Float, Float> {
+                    val along = nose + t * beamLen
+                    val halfW = 0.30f + t * 1.35f
+                    val off = lampOff + edge * halfW
+                    return (car.position.x + fwdX * along + sideX * off) to
+                        (-car.position.y + fwdZ * along + sideZ * off)
+                }
+                val a0 = peak * (1f - t0).pow(1.6f)
+                val a1 = peak * (1f - t1).pow(1.6f)
+                val l0 = corner(t0, -1f); val r0 = corner(t0, 1f)
+                val l1 = corner(t1, -1f); val r1 = corner(t1, 1f)
+                v(l0.first, l0.second, a0); v(r0.first, r0.second, a0)
+                v(l1.first, l1.second, a1)
+                v(r0.first, r0.second, a0); v(r1.first, r1.second, a1)
+                v(l1.first, l1.second, a1)
+            }
+        }
+        GLES20.glUseProgram(pointProgram)
+        val loc = GLES20.glGetUniformLocation(pointProgram, "uMvp")
+        GLES20.glUniformMatrix4fv(loc, 1, false, env.vp, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        drawPointBuffer(verts.toFloatArray(), GLES20.GL_TRIANGLES,
+            soft = false, rawAlpha = true)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private var blobMesh: GpuMesh? = null
@@ -1601,7 +1681,8 @@ internal class GlScene(private val context: Context) {
                 vec2 c = gl_PointCoord - 0.5;
                 float d = length(c) * 2.0;
                 float a = vColor.a;
-                if (uSoft > 0.5) a *= smoothstep(1.0, 0.15, d);
+                if (uSoft > 1.5) { /* plain triangles: alpha as authored */ }
+                else if (uSoft > 0.5) a *= smoothstep(1.0, 0.15, d);
                 else if (d > 1.0) discard;
                 gl_FragColor = vec4(vColor.rgb, a);
             }
