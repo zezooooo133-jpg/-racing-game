@@ -4,8 +4,8 @@ package com.abdo.racing.engine
  * Career championships: tiered cups over the track catalog, each round a
  * ready [RaceConfig]. Pure data + rules; ui/ owns screens and saving the
  * [CareerProgress] (ids are stable save keys). Finishing a championship
- * (any final standing) unlocks the next tier; winning it pays the cup
- * reward on top of per-race coins.
+ * (any final standing) unlocks the next tier and pays the cup reward
+ * once, on top of per-race coins (SaveGame.finishRace).
  */
 data class CareerRound(
     val trackId: String,
@@ -22,7 +22,7 @@ data class Championship(
     /** 1-based tier; tier N unlocks when tier N-1 is completed. */
     val tier: Int,
     val rounds: List<CareerRound>,
-    /** Extra coins for winning the cup (final standing 1st). */
+    /** Extra coins paid once when the cup is first completed. */
     val cupRewardCoins: Int,
     /** Car ids ui/ may offer at a discount / highlight after this cup. */
     val featuredCarIds: List<String> = emptyList(),

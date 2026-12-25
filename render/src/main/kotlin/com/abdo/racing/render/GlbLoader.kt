@@ -188,11 +188,55 @@ object AssetCatalog {
         "$MODELS_DIR/audi_r8.glb",             // 33,062 — player/high tier only
     )
     const val GARAGE_HERO = "$MODELS_DIR/porsche_911.glb" // 652k — garage LOD only, never race
+    const val ENV_TREE = "$MODELS_DIR/tree.glb"
+    const val ENV_CITY_LIGHTS = "$MODELS_DIR/city_lights.glb"
+    const val ENV_TUNNEL = "$MODELS_DIR/tunnel.glb"
+    const val ENV_GAS = "$MODELS_DIR/gas_station.glb"
+    const val ENV_POLICE = "$MODELS_DIR/police_station.glb"
+    const val ENV_STOREFRONT = "$MODELS_DIR/storefront.glb"
+    const val ENV_NIGHT_CITY = "$MODELS_DIR/night_city.glb"
+    const val ENV_OFFICE = "$MODELS_DIR/office_building.glb"
+    const val ENV_SIGNS = "$MODELS_DIR/road_signs.glb"
+    const val ENV_BRIDGE = "$MODELS_DIR/bridge.glb"
+    const val ENV_CITY_ROADS = "$MODELS_DIR/city_roads.glb"
     val ENVIRONMENT = listOf(
-        "$MODELS_DIR/city_roads.glb", "$MODELS_DIR/city_lights.glb",
-        "$MODELS_DIR/tunnel.glb", "$MODELS_DIR/tree.glb",
-        "$MODELS_DIR/gas_station.glb", "$MODELS_DIR/police_station.glb",
+        ENV_CITY_ROADS, ENV_CITY_LIGHTS, ENV_TUNNEL, ENV_TREE,
+        ENV_GAS, ENV_POLICE, ENV_STOREFRONT, ENV_NIGHT_CITY,
+        ENV_OFFICE, ENV_SIGNS, ENV_BRIDGE,
     )
+
+    /**
+     * Every garage catalog car mapped to a real GLB model. Extracted
+     * vehicles-pack cars fill the classes the hero models do not cover;
+     * see assets/OPTIMIZED.md for provenance and triangle counts.
+     */
+    fun carAssetFor(specId: String): String = when (specId) {
+        "starter" -> "$MODELS_DIR/hatchback.glb"
+        "hatch" -> "$MODELS_DIR/sedan_pack.glb"
+        "sedan" -> "$MODELS_DIR/sedan.glb"
+        "sport" -> "$MODELS_DIR/sports_car.glb"
+        "drift" -> "$MODELS_DIR/muscle_2.glb"
+        "muscle" -> "$MODELS_DIR/phoenix.glb"
+        "classic" -> "$MODELS_DIR/muscle.glb"
+        "rally" -> "$MODELS_DIR/pickup.glb"
+        "gt" -> "$MODELS_DIR/sports_car_lowpoly.glb"
+        "drift_pro" -> "$MODELS_DIR/roadster.glb"
+        "supercar" -> "$MODELS_DIR/audi_r8.glb"
+        "hyper" -> "$MODELS_DIR/porsche_911.glb"
+        else -> "$MODELS_DIR/sports_car.glb"
+    }
+
+    /**
+     * Per-model forward-axis correction (radians added to heading yaw).
+     * Models whose nose points -Z after centering get PI; long-axis-X
+     * models get PI/2. Verified against asset bounds in OPTIMIZED.md;
+     * device check by Abdo is the final word.
+     */
+    fun carYawOffset(assetPath: String): Float = when {
+        assetPath.endsWith("audi_r8.glb") -> Math.PI.toFloat()
+        assetPath.endsWith("phoenix.glb") -> Math.PI.toFloat()
+        else -> 0f
+    }
     /** Triangle budget per quality tier name (LOW/MEDIUM/HIGH/AUTO). */
     fun carTriangleBudget(qualityName: String, isPlayer: Boolean): Int = when (qualityName) {
         "LOW" -> 3_000

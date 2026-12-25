@@ -1,6 +1,7 @@
 package com.abdo.racing.engine
 
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sign
 
 /** Mutable physics state for one car. Engine-internal; ui/ sees [CarSnapshot]. */
@@ -38,6 +39,39 @@ class CarBody(val spec: CarSpec) {
     /** Set by the simulation once the car is finished/eliminated:
      *  the cool-down cruise must not wear the tires further. */
     var tireWearFrozen: Boolean = false
+
+    // ---- Driving feel: input inertia + visual weight transfer ----
+    // All of this is ordinary simulation state advanced only inside
+    // CarPhysics.step from the step's input, so replays (which feed
+    // the same inputs at the same fixed dt) reproduce it exactly.
+    /** Throttle actually reaching the engine 0..1: the pedal chased
+     *  through drivetrain inertia, so tip-in builds instead of
+     *  snapping (heavier cars build slower). Steady state equals
+     *  the pedal, so spec acceleration/top speed are unchanged. */
+    var throttleApplied: Float = 0f
+    /** Brake pressure actually applied 0..1: bites fast, still not
+     *  instant, so braking pitches the nose instead of teleporting
+     *  deceleration. Steady state equals the pedal. */
+    var brakeApplied: Float = 0f
+    /** Steering angle actually applied -1..1: the wheel is heavy —
+     *  quick at parking speed, slower to wind on at top speed, and
+     *  self-centres faster than it turns in. Heading, body roll
+     *  and the visual wheel angle all read this one value. */
+    var steerApplied: Float = 0f
+    /** Visual body roll rad (see CarSnapshot.bodyRoll) + spring vel. */
+    var bodyRoll: Float = 0f
+    var bodyRollVel: Float = 0f
+    /** Visual body pitch rad (see CarSnapshot.bodyPitch) + spring vel. */
+    var bodyPitch: Float = 0f
+    var bodyPitchVel: Float = 0f
+    /** Front-wheel visual angle rad (see CarSnapshot.wheelSteer). */
+    var wheelSteer: Float = 0f
+    /** Wheel spin angle rad in [0, 2π) (see CarSnapshot.wheelSpin). */
+    var wheelSpin: Float = 0f
+    /** Smoothed longitudinal accel m/s² (see snapshot field). */
+    var longitudinalAccel: Float = 0f
+    /** Smoothed lateral accel m/s², + toward car's left. */
+    var lateralAccel: Float = 0f
 
     val forward: Vec2 get() = Vec2.fromAngle(heading)
     val forwardSpeed: Float get() = velocity.dot(forward)
@@ -154,19 +188,35 @@ object CarPhysics {
         // Engine / brake / reverse.
         val throttle = clamp(input.throttle, 0f, 1f)
         val brake = clamp(input.brake, 0f, 1f)
-        if (throttle > 0f && vF < topSpeed) {
+        // Pedal inertia: what reaches the drivetrain/brakes chases
+        // the pedal instead of snapping to it, so the car feels like
+        // it has mass — tip-in squats and builds, braking bites and
+        // dives. Bigger footprint = heavier car = slower build.
+        // Steady state is exactly the pedal, so spec acceleration,
+        // brake power and top speed (and every AI estimate built on
+        // them) are unchanged; only the transient gets weight.
+        val inertia = clamp(
+            8.5f / (spec.lengthMeters * spec.widthMeters), 0.82f, 1.18f)
+        fun chase(current: Float, target: Float, rise: Float, fall: Float): Float {
+            val rate = (if (target > current) rise else fall) * inertia
+            return current + (target - current) * (1f - exp(-rate * dt))
+        }
+        car.throttleApplied = chase(car.throttleApplied, throttle, 11f, 16f)
+        car.brakeApplied = chase(car.brakeApplied, brake, 16f, 12f)
+        val vFStart = vF
+        if (car.throttleApplied > 0.001f && vF < topSpeed) {
             val fade = 1f - clamp(vF / topSpeed, 0f, 1f) * 0.75f
             val launch = if (car.launchTimer > 0f) car.launchAccelMul else 1f
-            vF += spec.acceleration * boost * fade * throttle * launch *
+            vF += spec.acceleration * boost * fade * car.throttleApplied * launch *
                 (0.55f + 0.45f * gripMul) * dt
         }
         if (car.launchTimer > 0f) car.launchTimer = (car.launchTimer - dt).coerceAtLeast(0f)
-        if (brake > 0f) {
+        if (car.brakeApplied > 0.001f) {
             if (vF > 0.5f) {
-                vF -= spec.brakePower * brake * (0.5f + 0.5f * gripMul) * dt // wet/loose = longer braking
+                vF -= spec.brakePower * car.brakeApplied * (0.5f + 0.5f * gripMul) * dt // wet/loose = longer braking
             } else {
                 // Reverse.
-                vF = (vF - spec.acceleration * 0.55f * brake * dt)
+                vF = (vF - spec.acceleration * 0.55f * car.brakeApplied * dt)
                     .coerceAtLeast(-MAX_REVERSE_SPEED)
             }
         }
@@ -175,7 +225,7 @@ object CarPhysics {
         val drag = (if (car.offTrack) 0.9f else 0.12f * (1f - 0.55f * slip)) *
             dragMultiplier.coerceAtLeast(0.5f)
         vF -= vF * drag * dt
-        if (throttle == 0f && brake == 0f) {
+        if (throttle == 0f && brake == 0f && car.throttleApplied < 0.05f) {
             // Engine braking toward standstill without sign flip.
             val decel = 4f * dt
             vF = if (abs(vF) <= decel) 0f else vF - sign(vF) * decel
@@ -188,10 +238,31 @@ object CarPhysics {
         // Minimum authority while on throttle/brake so a car nosed into a
         // wall can always steer itself free instead of pinning forever.
         val creep = if (throttle > 0f || brake > 0f) 0.3f else 0f
+        val speedRatio = clamp(speedAbs / spec.maxSpeed, 0f, 1f)
+        // Authority fade stays at the tuned 0.45: the heavy-wheel
+        // feel comes from steerApplied's speed-dependent wind-on
+        // rate below, not from dulling total cornering authority
+        // (AI lines and corner speeds are balanced on this fade).
         val steerAuthority = maxOf(creep, clamp(speedAbs / 6f, 0f, 1f)) *
-            (1f - clamp(speedAbs / spec.maxSpeed, 0f, 1f) * 0.45f)
+            (1f - speedRatio * 0.45f)
         val steer = clamp(input.steer, -1f, 1f)
         val handbrake = input.handbrake && speedAbs > 4f
+        // Heavy wheel: applied steering chases the input, fast at
+        // parking speed and deliberately slower to wind on near top
+        // speed (small corrections stay calm, full lock takes a
+        // committed pull), while self-centring back toward straight
+        // is quicker than turning in. Handbrake flicks stay fast so
+        // drift initiation does not feel dulled. Steady state is the
+        // input itself, so cornering balance/AI lines are unchanged.
+        var steerRate = lerp(11f, 5f, speedRatio) * inertia
+        if (handbrake) steerRate = maxOf(steerRate, 13f)
+        if (abs(steer) < abs(car.steerApplied)) steerRate *= 1.4f
+        car.steerApplied += (steer - car.steerApplied) *
+            (1f - exp(-steerRate * dt))
+        if (abs(car.steerApplied) < 0.0005f && steer == 0f) car.steerApplied = 0f
+        // Visual front-wheel angle follows the applied steering,
+        // full lock at a crawl fading to a small angle at speed.
+        car.wheelSteer = car.steerApplied * lerp(0.58f, 0.20f, speedRatio)
         val direction = when {
             vF > 0.1f -> 1f
             vF < -0.1f -> -1f
@@ -199,10 +270,10 @@ object CarPhysics {
             brake > 0f -> -1f
             else -> 0f
         }
+        val yawRate = car.steerApplied * spec.steerRate * steerAuthority *
+            (if (handbrake) 1.5f else 1f) * direction
         car.heading = wrapAngle(
-            car.heading + steer * spec.steerRate * steerAuthority *
-                (if (handbrake) 1.5f else 1f) * direction * dt +
-                car.spinRate * dt
+            car.heading + yawRate * dt + car.spinRate * dt
         )
         // Impact spin bleeds off (~0.5s half-life); steering against the
         // spin is the recovery skill and bleeds it about twice as fast,
@@ -237,6 +308,8 @@ object CarPhysics {
         val gearSpan = spec.maxSpeed / 6f
         val inGear = if (car.gear == 0) clamp(abs(vF) / MAX_REVERSE_SPEED, 0f, 1f)
             else clamp((vF - (car.gear - 1) * gearSpan) / gearSpan, 0f, 1f)
+        // Rev flare reads the pedal itself: revs jump on tip-in
+        // while the load (throttleApplied) is still building.
         car.engineRpm01 = clamp(
             0.14f + inGear * 0.78f + throttle * 0.08f +
                 (if (car.nitroActive) 0.04f else 0f), 0f, 1f)
@@ -262,6 +335,57 @@ object CarPhysics {
         if (!car.tireWearFrozen && car.tireWear01 < 1f) {
             car.tireWear01 = (car.tireWear01 + TireWear.ratePerSecond(
                 vF, vL, input, car.offTrack) * dt).coerceAtMost(1f)
+        }
+
+        // Weight transfer + wheels, from the accelerations this step
+        // really produced. Longitudinal: measured dvF/dt (engine,
+        // brake, drag, drift scrub all in). Lateral: vF x yaw rate
+        // (steering + impact spin). Both smoothed, then body roll /
+        // pitch spring toward targets derived from them with a
+        // little overshoot — the lag-and-settle is what reads as
+        // mass. Purely visual: heading/position never read these.
+        if (dt > 0f) {
+            val longAccel = (vF - vFStart) / dt
+            val latAccel = vF * (yawRate + car.spinRate)
+            val accelBlend = 1f - exp(-10f * dt)
+            car.longitudinalAccel +=
+                (longAccel - car.longitudinalAccel) * accelBlend
+            car.lateralAccel +=
+                (latAccel - car.lateralAccel) * accelBlend
+            // Turning left (latAccel > 0, toward car's left) throws
+            // weight right: body top leans right = negative roll.
+            val rollTarget = clamp(-car.lateralAccel * 0.0032f, -0.09f, 0.09f)
+            // Squat under power, dive under braking.
+            val pitchTarget = clamp(car.longitudinalAccel * 0.0035f, -0.07f, 0.055f)
+            // Semi-implicit spring, substepped so a coarse dt from a
+            // direct caller stays stable; fixed-step sim is one pass.
+            var remaining = dt
+            while (remaining > 0f) {
+                val h = minOf(remaining, 1f / 60f)
+                car.bodyRollVel += ((rollTarget - car.bodyRoll) * 60f -
+                    car.bodyRollVel * 12f) * h
+                car.bodyRoll += car.bodyRollVel * h
+                car.bodyPitchVel += ((pitchTarget - car.bodyPitch) * 48f -
+                    car.bodyPitchVel * 10.5f) * h
+                car.bodyPitch += car.bodyPitchVel * h
+                remaining -= h
+            }
+            car.bodyRoll = clamp(car.bodyRoll, -0.11f, 0.11f)
+            car.bodyPitch = clamp(car.bodyPitch, -0.09f, 0.075f)
+
+            // Wheel spin from real road speed over a ~0.34m tire,
+            // plus launch wheelspin (full throttle at a crawl spins
+            // rubber faster than the road) and near-lock under
+            // handbrake. Wrapped so the angle never grows unbounded.
+            var spinRate = vF / 0.34f
+            if (throttle > 0.85f && vF in -1f..8f) {
+                spinRate += (throttle - 0.85f) / 0.15f *
+                    (1f - clamp(vF, 0f, 8f) / 8f) * 18f
+            }
+            if (handbrake) spinRate *= 0.25f
+            val twoPi = (2.0 * Math.PI).toFloat()
+            car.wheelSpin = (car.wheelSpin + spinRate * dt) % twoPi
+            if (car.wheelSpin < 0f) car.wheelSpin += twoPi
         }
 
         val newFwd = car.forward

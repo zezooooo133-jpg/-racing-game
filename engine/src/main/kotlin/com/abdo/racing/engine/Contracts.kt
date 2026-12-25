@@ -591,6 +591,42 @@ data class CarSnapshot(
     /** Steering-assist contribution this step, -1..1 (player only,
      *  0 = not intervening); ui/ can lean a wheel/HUD cue by it. */
     val assistSteer: Float = 0f,
+    /** Visual body roll, radians: positive = top of the body leaning
+     *  toward the car's left (the +90° side of [heading]). Weight
+     *  transfer from cornering: turning left rolls the body right
+     *  (negative), with spring lag/overshoot so the mass feels real.
+     *  Renderer rotates the body mesh around its forward axis by
+     *  this; physics heading/position are unaffected. |value| stays
+     *  under ~0.10 rad. Zero on the grid / in old previews. */
+    val bodyRoll: Float = 0f,
+    /** Visual body pitch, radians: positive = nose up (squat under
+     *  acceleration / nitro), negative = nose dive under braking.
+     *  Spring-smoothed from the car's real longitudinal acceleration,
+     *  so it builds and settles like suspension, never snaps.
+     *  Renderer rotates the body mesh around its lateral axis.
+     *  Range about -0.075..+0.06 rad. */
+    val bodyPitch: Float = 0f,
+    /** Front-wheel visual steer angle, radians, same sign as the
+     *  steer input (+ = wheels turned toward the car's left).
+     *  Already speed-shaped: full lock (~0.58 rad) at a crawl,
+     *  ~0.20 rad at top speed, and smoothed with the same heavy
+     *  steering response physics uses, so wheels and heading agree.
+     *  Renderer yaws the front wheel meshes by this. */
+    val wheelSteer: Float = 0f,
+    /** Wheel spin angle, radians, wrapped to [0, 2π). Advances with
+     *  real forward speed (reverse runs it backward), spins faster
+     *  under launch wheelspin and nearly locks under handbrake.
+     *  Renderer rotates wheel meshes around their axle by this;
+     *  at speed it aliases like a real wheel, which is fine. */
+    val wheelSpin: Float = 0f,
+    /** Smoothed longitudinal acceleration, m/s² (+ speeding up,
+     *  - braking/drag). The same signal [bodyPitch] springs from;
+     *  ui/ can drive haptics / engine-load audio / HUD g-meter. */
+    val longitudinalAccel: Float = 0f,
+    /** Smoothed lateral (cornering) acceleration, m/s², positive
+     *  toward the car's left. The signal [bodyRoll] springs from;
+     *  ui/ can scale tire squeal / haptics by |value|. */
+    val lateralAccel: Float = 0f,
 ) {
     /** True while the car has hit nothing and stayed on the road. */
     val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L
@@ -664,6 +700,21 @@ data class CameraSnapshot(
     val zoom: Float,
     /** Active view; renderer hides the player car body in HOOD. */
     val mode: CameraMode = CameraMode.CHASE,
+    /** Deterministic camera shake offset, world meters, to ADD to
+     *  [position] when framing. Small vibration near top speed,
+     *  stronger on nitro / off-track, a decaying thump after player
+     *  impacts (wall / car / barrel). Computed inside the fixed
+     *  simulation step from simulation state only — no wall clock,
+     *  no randomness — so replays shake identically. Zero at rest. */
+    val shakeOffset: Vec2 = Vec2.ZERO,
+    /** Shake intensity 0..1 behind [shakeOffset]; ui/ can scale
+     *  haptics / vignette by it. ~0 cruising, ~0.3 nitro at speed,
+     *  up to 1 on a hard impact, decaying in well under a second. */
+    val shake01: Float = 0f,
+    /** Speed/nitro FOV cue 0..1: 0 at rest, ~0.55 at top speed,
+     *  1 on nitro at speed. Renderer widens FOV (or pulls zoom)
+     *  by it for the rush; smoothed so it never pops. */
+    val fovKick01: Float = 0f,
 )
 
 /** Everything the renderer/HUD needs for one frame. Produced after each engine step. */

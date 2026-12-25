@@ -127,6 +127,10 @@ data class SaveGame(
     /** Difficulty/assists/camera/last race/audio choices; old saves
      *  without the settings line decode with [PlayerSettings.DEFAULT]. */
     val settings: PlayerSettings = PlayerSettings.DEFAULT,
+    /** Token of the last race folded in by [finishRace]; "" = none.
+     *  Persisted so a results screen that re-runs (recomposition,
+     *  process death, back-and-return) can never credit a race twice. */
+    val lastSettledRaceId: String = "",
 ) {
     /**
      * The free race the player last set up, ready to hand to
@@ -215,6 +219,86 @@ data class SaveGame(
             lastDailyClaimDay = day, dailyStreak = streak)
     }
 
+    /**
+     * Fold a finished race into the save in ONE call: settlement coins
+     * credited, stats + newly unlocked achievements stored, best lap
+     * recorded, career round advanced (cup completion unlocks the
+     * next tier and pays [Championship.cupRewardCoins] once ever).
+     * ui/ previously had to do each of those by hand from
+     * [RaceSettlement.settle] output, where a re-run results screen
+     * double-credited coins and the cup reward was never paid at all.
+     *
+     * [raceId] is ui/'s unique token for this race instance
+     * (letters/digits/`-`/`_`, 1..64 chars, e.g. a UUID). Returns
+     * null — changing nothing — when the token is invalid or equals
+     * [lastSettledRaceId] (already settled, even after save/reload),
+     * the position/field is impossible, the track/championship id is
+     * unknown, or a career round is claimed outside CAREER mode.
+     * A finished, already-completed cup starts a fresh attempt on
+     * its next career race, without a second cup reward.
+     */
+    fun finishRace(
+        raceId: String,
+        positionInRace: Int,
+        fieldSize: Int,
+        mode: RaceMode,
+        driftScore: Long = 0L,
+        styleScore: Long = 0L,
+        playerFastestLap: Boolean = false,
+        difficulty: Difficulty = Difficulty.NORMAL,
+        telemetry: RaceTelemetry = RaceTelemetry(),
+        trackId: String? = null,
+        bestLapMs: Long? = null,
+        championshipId: String? = null,
+    ): RaceFinishResult? {
+        if (!RACE_ID.matches(raceId) || raceId == lastSettledRaceId) return null
+        if (fieldSize < 1 || positionInRace !in 1..fieldSize) return null
+        if (trackId != null && TrackCatalog.byId(trackId) == null) return null
+        val cup = championshipId?.let { Career.byId(it) ?: return null }
+        if (cup != null && mode != RaceMode.CAREER) return null
+
+        val settlement = RaceSettlement.settle(
+            stats, positionInRace, fieldSize, mode, driftScore,
+            unlockedAchievementIds, styleScore, playerFastestLap,
+            difficulty, telemetry)
+        var updated = copy(
+            coins = coins + settlement.totalCoins,
+            stats = settlement.updatedStats,
+            unlockedAchievementIds = unlockedAchievementIds +
+                settlement.newAchievements.map { it.id },
+            lastSettledRaceId = raceId)
+        var newBestLap = false
+        if (trackId != null && bestLapMs != null) {
+            updated.recordBestLap(trackId, bestLapMs)?.let {
+                updated = it; newBestLap = true
+            }
+        }
+        var career: CareerProgress? = null
+        var cupCompletedNow = false
+        var cupReward = 0
+        if (cup != null) {
+            val before = careerProgress[cup.id]
+                ?.takeUnless { Career.isFinished(cup, it) }
+                ?: CareerProgress(cup.id)
+            career = before.applyResult(positionInRace)
+            if (Career.isFinished(cup, career) &&
+                cup.id !in completedChampionshipIds) {
+                cupCompletedNow = true
+                cupReward = cup.cupRewardCoins
+            }
+            updated = updated.copy(
+                coins = updated.coins + cupReward,
+                careerProgress = updated.careerProgress + (cup.id to career),
+                completedChampionshipIds =
+                    if (cupCompletedNow)
+                        updated.completedChampionshipIds + cup.id
+                    else updated.completedChampionshipIds)
+        }
+        return RaceFinishResult(updated, settlement, newBestLap,
+            career, cupCompletedNow, cupReward)
+    }
+
+
     fun encode(): String {
         fun set(s: Set<String>) = s.sorted().joinToString(",")
         val garageText = garage.entries.sortedBy { it.key }.joinToString(";") { (car, st) ->
@@ -240,18 +324,22 @@ data class SaveGame(
             set(ownedCustomIds), stats.encode(), set(unlockedAchievementIds),
             careerText, set(completedChampionshipIds), lapsText,
             lastDailyClaimDay, dailyStreak, quality.name, settingsText,
+            lastSettledRaceId,
         ).joinToString("\n")
     }
 
     companion object {
+        private val RACE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
         fun dailyRewardCoins(streak: Int): Int =
             200 + 100 * (streak.coerceIn(1, 7) - 1)
 
         /** Null on malformed/unknown input; unknown ids inside are dropped. */
         fun decode(text: String): SaveGame? {
             val lines = text.split("\n")
-            // 14 lines = pre-settings save; 15 adds the settings line.
-            if (lines.size !in 14..15 || lines[0] != "save1") return null
+            // 14 lines = pre-settings save; 15 adds settings,
+            // 16 adds the last-settled race token.
+            if (lines.size !in 14..16 || lines[0] != "save1") return null
             val coins = lines[1].toLongOrNull()?.takeIf { it >= 0 } ?: return null
             fun idSet(s: String, valid: (String) -> Boolean): Set<String> =
                 if (s.isEmpty()) emptySet() else s.split(",").filter(valid).toSet()
@@ -327,7 +415,24 @@ data class SaveGame(
                 bestLapMsByTrack = laps, lastDailyClaimDay = lastDay,
                 dailyStreak = streak, quality = quality,
                 settings = settings,
+                lastSettledRaceId = when {
+                    lines.size < 16 || lines[15].isEmpty() -> ""
+                    RACE_ID.matches(lines[15]) -> lines[15]
+                    else -> return null
+                },
             )
         }
     }
 }
+
+/** Result of [SaveGame.finishRace]: the save to persist plus the
+ *  breakdown ui/ shows. [cupRewardCoins] is already inside
+ *  [save].coins, on top of [settlement].totalCoins. */
+data class RaceFinishResult(
+    val save: SaveGame,
+    val settlement: Settlement,
+    val newBestLap: Boolean = false,
+    val careerProgress: CareerProgress? = null,
+    val cupCompletedNow: Boolean = false,
+    val cupRewardCoins: Int = 0,
+)

@@ -2077,7 +2077,7 @@ class EngineTest {
         val save = SaveGame(coins = 123, settings = settings)
         assertEquals(save, SaveGame.decode(save.encode()))
         // A pre-settings save (14 lines) still decodes, defaults in.
-        val legacy = save.encode().lines().dropLast(1).joinToString("\n")
+        val legacy = save.encode().lines().dropLast(2).joinToString("\n")
         val restored = SaveGame.decode(legacy)!!
         assertEquals(123L, restored.coins)
         assertEquals(PlayerSettings.DEFAULT, restored.settings)
@@ -2129,5 +2129,279 @@ class EngineTest {
         engine.setCameraMode(save.settings.cameraMode)
         assertEquals(CameraMode.CHASE_FAR, engine.snapshot().camera.mode)
         assertEquals(1, engine.snapshot().cars.size, "time trial is solo")
+    }
+
+    @Test
+    fun `finish race folds settlement best lap and achievements once`() {
+        val save = SaveGame(coins = 100)
+        val result = save.finishRace(
+            raceId = "race-1", positionInRace = 1, fieldSize = 6,
+            mode = RaceMode.QUICK_RACE, playerFastestLap = true,
+            trackId = TrackCatalog.CITY_LOOP.id, bestLapMs = 61_000)!!
+        // Coins credited exactly once, stats/achievements stored.
+        assertEquals(100L + result.settlement.totalCoins, result.save.coins)
+        assertEquals(1, result.save.stats.races)
+        assertEquals(1, result.save.stats.wins)
+        assertEquals(result.settlement.newAchievements.map { it.id }.toSet(),
+            result.save.unlockedAchievementIds)
+        assertTrue(result.newBestLap)
+        assertEquals(61_000L,
+            result.save.bestLapMsByTrack[TrackCatalog.CITY_LOOP.id])
+        // Same race again: refused, even after save/reload — a re-run
+        // results screen can never double-credit.
+        assertEquals(null, result.save.finishRace(
+            "race-1", 1, 6, RaceMode.QUICK_RACE))
+        val reloaded = SaveGame.decode(result.save.encode())!!
+        assertEquals(result.save, reloaded)
+        assertEquals(null, reloaded.finishRace(
+            "race-1", 1, 6, RaceMode.QUICK_RACE))
+        // A slower lap is not a new best; invalid calls change nothing.
+        val slower = reloaded.finishRace(
+            "race-2", 3, 6, RaceMode.QUICK_RACE,
+            trackId = TrackCatalog.CITY_LOOP.id, bestLapMs = 62_000)!!
+        assertTrue(!slower.newBestLap)
+        assertEquals(61_000L,
+            slower.save.bestLapMsByTrack[TrackCatalog.CITY_LOOP.id])
+        assertEquals(null, save.finishRace("", 1, 6, RaceMode.QUICK_RACE))
+        assertEquals(null, save.finishRace("bad id!", 1, 6, RaceMode.QUICK_RACE))
+        assertEquals(null, save.finishRace("race-9", 7, 6, RaceMode.QUICK_RACE))
+        assertEquals(null, save.finishRace("race-9", 1, 6,
+            RaceMode.QUICK_RACE, trackId = "nowhere"))
+        assertEquals(null, save.finishRace("race-9", 1, 6,
+            RaceMode.QUICK_RACE, championshipId = "rookie_cup"),
+            "career round claimed outside CAREER mode")
+    }
+
+    @Test
+    fun `finish race advances career and pays cup reward once`() {
+        var save = SaveGame()
+        val cup = Career.ROOKIE_CUP
+        var last: RaceFinishResult? = null
+        for (round in cup.rounds.indices) {
+            last = save.finishRace(
+                raceId = "cup-$round", positionInRace = 2, fieldSize = 6,
+                mode = RaceMode.CAREER, championshipId = cup.id)!!
+            save = last.save
+            assertEquals(round + 1, last.careerProgress!!.nextRound)
+            assertEquals(round == cup.rounds.lastIndex, last.cupCompletedNow)
+        }
+        assertEquals(cup.cupRewardCoins, last!!.cupRewardCoins)
+        assertTrue(cup.id in save.completedChampionshipIds)
+        assertTrue(Career.isUnlocked(Career.STREET_CUP,
+            save.completedChampionshipIds), "next tier unlocked")
+        val coinsAfterCup = save.coins
+        // Replaying the completed cup starts a fresh attempt and
+        // never pays the cup reward a second time.
+        var replay: RaceFinishResult? = null
+        for (round in cup.rounds.indices) {
+            replay = save.finishRace(
+                raceId = "cup2-$round", positionInRace = 1, fieldSize = 6,
+                mode = RaceMode.CAREER, championshipId = cup.id)!!
+            save = replay.save
+        }
+        assertEquals(cup.rounds.size, replay!!.careerProgress!!.wins,
+            "fresh attempt, not the old finished progress")
+        assertTrue(!replay.cupCompletedNow)
+        assertEquals(0, replay.cupRewardCoins)
+        assertTrue(save.coins > coinsAfterCup, "race coins still pay")
+    }
+
+    // ---- Driving feel: pedal/steer inertia, weight transfer, wheels ----
+
+    @Test
+    fun `throttle builds through inertia and heavier cars build slower`() {
+        val car = CarBody(CarCatalog.SPORT)
+        CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f)
+        assertTrue(car.throttleApplied in 0.01f..0.2f,
+            "tip-in is not instant, was ${car.throttleApplied}")
+        repeat(120) { CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f) }
+        assertTrue(car.throttleApplied > 0.99f, "steady state reaches the pedal")
+        assertTrue(car.forwardSpeed > 12f,
+            "still launches hard once built, was ${car.forwardSpeed}")
+        val muscle = CarBody(CarCatalog.MUSCLE)
+        val hatch = CarBody(CarCatalog.HATCH)
+        repeat(12) {
+            CarPhysics.step(muscle, PlayerInput(throttle = 1f), 1f / 120f)
+            CarPhysics.step(hatch, PlayerInput(throttle = 1f), 1f / 120f)
+        }
+        assertTrue(muscle.throttleApplied < hatch.throttleApplied - 0.05f,
+            "big car ${muscle.throttleApplied} builds slower than hatch ${hatch.throttleApplied}")
+    }
+
+    @Test
+    fun `brake pressure bites fast but not instantly and still stops the car`() {
+        val car = CarBody(CarCatalog.SPORT)
+        car.velocity = car.forward * 40f
+        CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f)
+        assertTrue(car.brakeApplied in 0.01f..0.25f,
+            "brake bite builds, was ${car.brakeApplied}")
+        repeat(60) { CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f) }
+        assertTrue(car.brakeApplied > 0.99f)
+        assertTrue(car.forwardSpeed > 10f,
+            "half a second of braking has not teleported to a stop: ${car.forwardSpeed}")
+        repeat(240) { CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f) }
+        assertTrue(car.forwardSpeed < 0.5f,
+            "full brake still stops/reverses promptly: ${car.forwardSpeed}")
+    }
+
+    @Test
+    fun `body pitches squat under power and dive under braking`() {
+        val car = CarBody(CarCatalog.SPORT)
+        var maxPitch = 0f
+        repeat(240) {
+            CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f)
+            if (car.bodyPitch > maxPitch) maxPitch = car.bodyPitch
+        }
+        assertTrue(maxPitch > 0.02f, "squats under acceleration, max $maxPitch")
+        assertTrue(car.longitudinalAccel > 0f)
+        var minPitch = 0f
+        repeat(120) {
+            CarPhysics.step(car, PlayerInput(brake = 1f), 1f / 120f)
+            if (car.bodyPitch < minPitch) minPitch = car.bodyPitch
+        }
+        assertTrue(minPitch < -0.03f, "dives under braking, min $minPitch")
+        assertTrue(car.longitudinalAccel < 0f)
+        assertTrue(car.bodyPitch in -0.09f..0.075f, "pitch stays in visual range")
+    }
+
+    @Test
+    fun `body rolls outward in corners and settles straight`() {
+        fun corner(steer: Float): CarBody {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = car.forward * 30f
+            repeat(120) {
+                CarPhysics.step(car,
+                    PlayerInput(steer = steer, throttle = 0.6f), 1f / 120f)
+            }
+            return car
+        }
+        val left = corner(1f)   // turning toward car's left
+        assertTrue(left.lateralAccel > 10f, "cornering load ${left.lateralAccel}")
+        assertTrue(left.bodyRoll < -0.04f,
+            "weight throws right, roll ${left.bodyRoll}")
+        val right = corner(-1f)
+        assertTrue(right.bodyRoll > 0.04f,
+            "mirror corner mirrors roll, was ${right.bodyRoll}")
+        repeat(240) {
+            CarPhysics.step(left, PlayerInput(throttle = 0.6f), 1f / 120f)
+        }
+        assertTrue(kotlin.math.abs(left.bodyRoll) < 0.01f,
+            "roll settles on the straight, was ${left.bodyRoll}")
+    }
+
+    @Test
+    fun `steering is heavy at speed and wheel angle fades`() {
+        fun wound(speed: Float): CarBody {
+            val car = CarBody(CarCatalog.SPORT)
+            car.velocity = car.forward * speed
+            repeat(18) { // 0.15s of full lock
+                CarPhysics.step(car, PlayerInput(steer = 1f), 1f / 120f)
+            }
+            return car
+        }
+        val slow = wound(5f)
+        val fast = wound(50f)
+        assertTrue(slow.steerApplied > fast.steerApplied + 0.12f,
+            "wheel winds slower at speed: slow ${slow.steerApplied} fast ${fast.steerApplied}")
+        assertTrue(slow.wheelSteer > fast.wheelSteer + 0.15f,
+            "visual lock fades with speed: slow ${slow.wheelSteer} fast ${fast.wheelSteer}")
+        // Held long enough, both reach full lock (steady state unchanged).
+        repeat(360) { CarPhysics.step(fast, PlayerInput(steer = 1f), 1f / 120f) }
+        assertTrue(fast.steerApplied > 0.99f)
+    }
+
+    @Test
+    fun `wheel spin tracks road, wheelspin and handbrake lock`() {
+        val twoPi = (2.0 * Math.PI).toFloat()
+        // Launch wheelspin: wheels turn more than the road travelled.
+        val car = CarBody(CarCatalog.SPORT)
+        var spun = 0f; var prev = car.wheelSpin
+        repeat(30) {
+            CarPhysics.step(car, PlayerInput(throttle = 1f), 1f / 120f)
+            var d = car.wheelSpin - prev
+            if (d < -Math.PI) d += twoPi
+            spun += d; prev = car.wheelSpin
+            assertTrue(car.wheelSpin in 0f..twoPi, "spin stays wrapped")
+        }
+        assertTrue(spun > car.position.length() / 0.34f + 0.5f,
+            "launch wheelspin $spun vs road ${car.position.length() / 0.34f}")
+        // Handbrake nearly locks the wheels vs a rolling twin.
+        fun oneStep(handbrake: Boolean): Float {
+            val c = CarBody(CarCatalog.SPORT)
+            c.velocity = c.forward * 30f
+            CarPhysics.step(c, PlayerInput(handbrake = handbrake), 1f / 120f)
+            return c.wheelSpin
+        }
+        assertTrue(oneStep(true) < oneStep(false) * 0.5f,
+            "handbrake locks: ${oneStep(true)} vs ${oneStep(false)}")
+        // Reverse runs the wheels backward (angle wraps, speed negative).
+        val rev = CarBody(CarCatalog.SPORT)
+        repeat(240) { CarPhysics.step(rev, PlayerInput(brake = 1f), 1f / 120f) }
+        assertTrue(rev.forwardSpeed < -3f && rev.wheelSpin in 0f..twoPi)
+    }
+
+    @Test
+    fun `camera shake and fov kick follow speed nitro and impacts`() {
+        val car = CarBody(CarCatalog.SPORT)
+        val cam = RaceCamera()
+        repeat(120) { cam.update(car, 1f / 120f) }
+        val rest = cam.current()
+        assertEquals(0f, rest.shake01)
+        assertEquals(Vec2.ZERO, rest.shakeOffset)
+        assertTrue(rest.fovKick01 < 0.01f)
+        // Top speed + nitro: vibration and FOV rush build up.
+        car.velocity = car.forward * 52f
+        car.nitroActive = true
+        var maxOffset = 0f
+        repeat(240) {
+            val s = cam.update(car, 1f / 120f)
+            if (s.shakeOffset.length() > maxOffset) maxOffset = s.shakeOffset.length()
+        }
+        val fast = cam.current()
+        assertTrue(fast.shake01 > 0.2f, "nitro shake ${fast.shake01}")
+        assertTrue(fast.fovKick01 > 0.7f, "nitro fov kick ${fast.fovKick01}")
+        assertTrue(maxOffset in 0.001f..0.5f, "offset bounded, max $maxOffset")
+        // Impact thump, then decay back to calm at rest.
+        cam.addImpact(1f)
+        cam.update(car, 1f / 120f)
+        assertTrue(cam.current().shake01 > 0.8f,
+            "impact thump ${cam.current().shake01}")
+        car.velocity = Vec2.ZERO; car.nitroActive = false
+        repeat(360) { cam.update(car, 1f / 120f) }
+        assertTrue(cam.current().shake01 < 0.01f,
+            "shake decays, was ${cam.current().shake01}")
+        assertTrue(cam.current().fovKick01 < 0.05f)
+        // Snapshot defaults keep old constructions calm.
+        val legacy = CameraSnapshot(Vec2.ZERO, 0f, 1f)
+        assertEquals(0f, legacy.shake01)
+        assertEquals(Vec2.ZERO, legacy.shakeOffset)
+        assertEquals(0f, legacy.fovKick01)
+    }
+
+    @Test
+    fun `feel state reaches snapshot and replays deterministically`() {
+        fun drive(): RaceSnapshot {
+            val engine = RaceEngine.create(RaceConfig(
+                opponentCount = 0, laps = 3, countdownSeconds = 0f))
+            repeat(60 * 6) { i ->
+                engine.step(1f / 60f, PlayerInput(
+                    throttle = 1f,
+                    steer = if (i in 180..300) 0.7f else 0f,
+                    nitro = i > 320))
+            }
+            return engine.snapshot()
+        }
+        val a = drive(); val b = drive()
+        val p = a.player
+        assertTrue(p.wheelSpin in 0f..(2.0 * Math.PI).toFloat())
+        assertTrue(p.bodyRoll in -0.11f..0.11f && p.bodyPitch in -0.09f..0.075f)
+        assertTrue(a.camera.fovKick01 >= 0f && a.camera.shake01 in 0f..1f)
+        assertEquals(p.bodyRoll, b.player.bodyRoll, "roll deterministic")
+        assertEquals(p.bodyPitch, b.player.bodyPitch, "pitch deterministic")
+        assertEquals(p.wheelSpin, b.player.wheelSpin, "wheel spin deterministic")
+        assertEquals(p.wheelSteer, b.player.wheelSteer)
+        assertEquals(a.camera.shakeOffset, b.camera.shakeOffset,
+            "camera shake deterministic")
+        assertEquals(a.camera.fovKick01, b.camera.fovKick01)
     }
 }

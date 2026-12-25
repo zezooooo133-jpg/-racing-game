@@ -22,3 +22,6 @@ signing/
 # Sync metadata (reveals local paths / other targets)
 *.muse-github-snapshot-sync.json
 *.muse-github-snapshot-sync.json.tmp-*
+
+# Decoded from assets/pack by Gradle (pack is the committed source)
+render/src/main/assets/models/*.glb

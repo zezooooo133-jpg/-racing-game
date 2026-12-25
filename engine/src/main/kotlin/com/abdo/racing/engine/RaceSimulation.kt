@@ -164,6 +164,16 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         p.body.spinRate = 0f
         p.body.brakeLight01 = 0f
         p.body.reverseLight = false
+        // Feel state settles with the car: no leftover pedal/steer
+        // inertia, body lean or g-load on the reset pose.
+        p.body.throttleApplied = 0f
+        p.body.brakeApplied = 0f
+        p.body.steerApplied = 0f
+        p.body.bodyRoll = 0f; p.body.bodyRollVel = 0f
+        p.body.bodyPitch = 0f; p.body.bodyPitchVel = 0f
+        p.body.wheelSteer = 0f
+        p.body.longitudinalAccel = 0f
+        p.body.lateralAccel = 0f
         p.wrongWay = false
         p.wrongWayWarned = false
         p.nearest = track.nearest(point)
@@ -439,6 +449,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             Collision.resolveWall(racer.body, nearest, track.halfWidth)?.let { hit ->
                 addDamage(racer, (hit.impactSpeed - 2.5f) / 80f)
                 countCollision(racer)
+                if (racer.isPlayer) camera.addImpact(
+                    clamp((hit.impactSpeed - 2.5f) / 18f, 0.08f, 1f))
                 events += RaceEvent.Collision(racer.id, hit.impactSpeed, withWall = true,
                     position = racer.body.position)
             }
@@ -462,6 +474,11 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             }
             racers.getOrNull(hit.bId)?.let {
                 addDamage(it, (hit.impactSpeed - 3f) / 100f); countCollision(it)
+            }
+            if (racers.getOrNull(hit.aId)?.isPlayer == true ||
+                racers.getOrNull(hit.bId)?.isPlayer == true) {
+                camera.addImpact(
+                    clamp((hit.impactSpeed - 3f) / 18f, 0.08f, 1f))
             }
             val mid = (bodies[hit.aId].position + bodies[hit.bId].position) * 0.5f
             events += RaceEvent.Collision(hit.aId, hit.impactSpeed, withWall = false, position = mid)
@@ -864,6 +881,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                             (if (side >= 0f) 1f else -1f) * 0.9f)
                         addDamage(racer, 0.08f)
                         countCollision(racer)
+                        if (racer.isPlayer) camera.addImpact(0.7f)
                         events += RaceEvent.BarrelExploded(racer.id, element.position)
                     }
                 }
@@ -1169,6 +1187,14 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     assistSteer = if (racer.isPlayer &&
                         !racer.finished && !racer.eliminated)
                         racer.assistSteer else 0f,
+                    // Driving-feel visuals (weight transfer + wheels),
+                    // straight from physics state; see Contracts.
+                    bodyRoll = racer.body.bodyRoll,
+                    bodyPitch = racer.body.bodyPitch,
+                    wheelSteer = racer.body.wheelSteer,
+                    wheelSpin = racer.body.wheelSpin,
+                    longitudinalAccel = racer.body.longitudinalAccel,
+                    lateralAccel = racer.body.lateralAccel,
                 )
             },
             camera = camera.current(),

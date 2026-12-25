@@ -27,3 +27,42 @@ android {
 dependencies {
     implementation(project(":engine"))
 }
+
+// --- Asset pack decode -------------------------------------------------
+// Binary GLB models live in the repo as base64 chunks under assets/pack/
+// (push tooling is text-only; see tools/pack_assets.py). Decode them into
+// src/main/assets/models/ before building so a plain clone builds with
+// the real models. SHA-256 from the manifest is verified per file.
+val decodeAssetPack by tasks.registering {
+    val packDir = rootProject.file("assets/pack")
+    val outDir = file("src/main/assets/models")
+    inputs.dir(packDir)
+    outputs.dir(outDir)
+    doLast {
+        val manifestFile = File(packDir, "manifest.json")
+        if (!manifestFile.exists()) return@doLast
+        outDir.mkdirs()
+        val text = manifestFile.readText()
+        val entry = Regex(
+            """"name":\s*"([^"]+)",\s*"bytes":\s*(\d+),\s*"sha256":\s*"([0-9a-f]+)",\s*"chunks":\s*\[([^\]]*)\]"""
+        )
+        for (m in entry.findAll(text)) {
+            val (name, bytes, sha, chunksRaw) = m.destructured
+            val chunks = Regex(""""([^"]+)"""").findAll(chunksRaw)
+                .map { it.groupValues[1] }.toList()
+            val b64 = chunks.joinToString("") {
+                File(packDir, it).readText().trim()
+            }
+            val data = java.util.Base64.getDecoder().decode(b64)
+            require(data.size.toLong() == bytes.toLong()) {
+                "asset pack size mismatch: $name"
+            }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(data).joinToString("") { "%02x".format(it) }
+            require(digest == sha) { "asset pack sha256 mismatch: $name" }
+            File(outDir, name).writeBytes(data)
+        }
+    }
+}
+tasks.matching { it.name.startsWith("pre") && it.name.endsWith("Build") }
+    .configureEach { dependsOn(decodeAssetPack) }
