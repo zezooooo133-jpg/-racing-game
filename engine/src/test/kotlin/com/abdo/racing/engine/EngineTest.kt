@@ -2457,4 +2457,90 @@ class EngineTest {
         assertEquals(AutoQualityGovernor.BASE_TIER, gov.tier)
         assertEquals(GraphicsSettings.preset(RenderQuality.AUTO), gov.current)
     }
+
+    private fun audioSnap(rpm: Float, drift: Float = 0f, nitro: Boolean = false): RaceSnapshot {
+        val engine = RaceEngine.create(RaceConfig(opponentCount = 0))
+        val snap = engine.snapshot()
+        val player = snap.player.copy(
+            engineRpm01 = rpm, driftIntensity = drift, nitroActive = nitro,
+            forwardSpeed = 40f,
+        )
+        return snap.copy(phase = RacePhase.RACING, cars = listOf(player))
+    }
+
+    private fun rms(buf: FloatArray, from: Int = 0, to: Int = buf.size): Double {
+        var acc = 0.0
+        for (i in from until to) acc += buf[i] * buf[i]
+        return kotlin.math.sqrt(acc / (to - from))
+    }
+
+    @Test
+    fun `procedural engine sound is audible, bounded and rises with rpm`() {
+        fun renderAt(rpm: Float): FloatArray {
+            val synth = RaceAudioSynth()
+            synth.update(audioSnap(rpm))
+            val buf = FloatArray(44100 / 2)
+            synth.render(buf) // warm-up: smoothing settles
+            synth.render(buf)
+            return buf
+        }
+        val idle = renderAt(0f)
+        val redline = renderAt(1f)
+        assertTrue(rms(idle) > 0.02, "idle engine audible, rms=${rms(idle)}")
+        assertTrue(redline.all { it in -1f..1f }, "soft-clipped to -1..1")
+        fun crossings(buf: FloatArray) =
+            (1 until buf.size).count { (buf[it - 1] < 0f) != (buf[it] < 0f) }
+        assertTrue(
+            crossings(redline) > crossings(idle) * 2,
+            "pitch rises with rpm: idle=${crossings(idle)} redline=${crossings(redline)}"
+        )
+    }
+
+    @Test
+    fun `skid and nitro layers add energy and mute silences everything`() {
+        fun energy(drift: Float, nitro: Boolean): Double {
+            val synth = RaceAudioSynth()
+            synth.update(audioSnap(0.6f, drift, nitro))
+            val buf = FloatArray(44100 / 2)
+            synth.render(buf); synth.render(buf)
+            return rms(buf)
+        }
+        val straight = energy(0f, false)
+        assertTrue(energy(1f, false) > straight * 1.15, "skid layer audible")
+        assertTrue(energy(0f, true) > straight * 1.1, "nitro whoosh audible")
+        val synth = RaceAudioSynth()
+        synth.update(audioSnap(1f, 1f, true))
+        synth.muted = true
+        val buf = FloatArray(4096)
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "muted is silent")
+        synth.muted = false
+        synth.sfxVolume = 0f
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "zero volume is silent")
+    }
+
+    @Test
+    fun `event one-shots fire, decay, and duck AI cars`() {
+        fun collisionEnergy(carId: Int): Pair<Double, Double> {
+            val synth = RaceAudioSynth()
+            synth.update(audioSnap(0f)) // player id known, engine quiet-ish
+            synth.onEvents(listOf(RaceEvent.Collision(carId, 18f, true)))
+            val buf = FloatArray(44100 / 2)
+            synth.render(buf)
+            return rms(buf, 0, 4410) to rms(buf, buf.size - 4410)
+        }
+        val snap = audioSnap(0f)
+        val (hitStart, hitEnd) = collisionEnergy(snap.player.id)
+        assertTrue(hitStart > 0.15, "player collision thuds, rms=$hitStart")
+        assertTrue(hitEnd < hitStart * 0.6, "thud decays, end=$hitEnd")
+        val (aiStart, _) = collisionEnergy(snap.player.id + 7)
+        assertTrue(aiStart < hitStart, "AI collision ducked below player's")
+        val synth = RaceAudioSynth()
+        synth.update(snap)
+        synth.onEvents(listOf(RaceEvent.CountdownTick(3)))
+        val buf = FloatArray(44100 / 4)
+        synth.render(buf)
+        assertTrue(rms(buf) > 0.05, "countdown beep audible")
+    }
 }

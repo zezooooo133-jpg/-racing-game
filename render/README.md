@@ -49,3 +49,7 @@ garageView.rotation01 = angle01 // ui/ يحركها للترنتيبل
   = لمعة/انعكاس أرضية)، `postEffects`.
 - `settings.gradle.kts` ملف مشترك: ui/ هيضيف `include(":app")`،
   و`include(":engine", ":render")` يفضل زي ما هو من غير تعارض.
+
+- صوت السباق: `RaceAudioEngine` بيبث توليف `RaceAudioSynth`
+  الإجرائي (محرك/انزلاق/نيترو/خبطات/عدّ تنازلي) من غير أصول
+  صوتية؛ ui/ يوصل start/stop وupdate/onEvents وحجم الإعدادات.
