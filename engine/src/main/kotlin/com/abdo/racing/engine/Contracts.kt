@@ -526,6 +526,31 @@ data class CarSnapshot(
      *  a tire bar/percentage (green -> amber -> red); the one-shot
      *  [RaceEvent.TireWorn] warnings fire at 50% and 80%. */
     val tireWear01: Float = 0f,
+    /** Whole laps behind the classification leader's race progress
+     *  (0 = on the lead lap). Progress-based, so a car is only a lap
+     *  down once the leader has really covered a full extra lap of
+     *  race distance — HUD tower / results "+1 LAP" cue. */
+    val lapsDown: Int = 0,
+    /** Blue flag: a car (nearly) a lap ahead is closing from behind
+     *  to lap this one. AI cars yield for it (move to the edge away
+     *  from the lapping car and lift, clean drivers most); for the
+     *  player it is the HUD/banner cue to let the leader through.
+     *  False in countdown, solo modes, and once finished/eliminated. */
+    val blueFlag: Boolean = false,
+    /** Yellow flag: a hazard car (stopped / spinning / wrong-way on
+     *  the road, see [hazard]) is ahead within ~160m of track. AI
+     *  cars lift and stay off nitro under it (clean drivers most);
+     *  for the player it is the HUD/banner cue to slow down and
+     *  expect a blocked road. Clears with hysteresis once the
+     *  hazard is passed or moving again ([RaceEvent.GreenFlag]).
+     *  False in countdown, solo modes, and once finished/eliminated. */
+    val yellowFlag: Boolean = false,
+    /** This car IS the hazard: stopped, spinning or wrong-way on
+     *  the road for at least 0.5s (after a 6s launch grace, so the
+     *  grid never flags itself). Cars approaching it get
+     *  [yellowFlag]; ui/ can ring it on the minimap / warn its
+     *  driver to get moving or reset to track. */
+    val hazard: Boolean = false,
 ) {
     /** True while the car has hit nothing and stayed on the road. */
     val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L
@@ -567,9 +592,20 @@ data class StandingEntry(
     /** Finish time once finished, else null. */
     val totalMs: Long? = null,
     val bestLapMs: Long? = null,
-    /** Meters behind the leader's race progress (0 for the leader). */
+    /** Meters behind the leader's race progress (0 for the leader).
+     *  A finished leader's progress is frozen at the finish, so gaps
+     *  do not grow during the cool-down cruise. */
     val gapToLeaderMeters: Float = 0f,
     val driftScore: Long = 0L,
+    /** Whole laps behind the leader (0 = lead lap); results "+1 LAP". */
+    val lapsDown: Int = 0,
+    /** Gap to the leader in seconds: exact finish gap for finished
+     *  cars, pace estimate (gap meters / current speed) for live
+     *  ones, 0 for the leader, null for eliminated cars. */
+    val gapToLeaderSeconds: Float? = null,
+    /** Finished cars only: ms behind the winner's finish time
+     *  (0 for the winner, null while still racing / eliminated). */
+    val finishGapMs: Long? = null,
 )
 
 /** Camera view ui/ cycles with one button; engine owns the framing. */
@@ -697,6 +733,23 @@ sealed interface RaceEvent {
      *  بتتاكل" / "الإطارات خلصت تقريبًا") and can sting AI cars;
      *  the live value is [CarSnapshot.tireWear01] for the HUD bar. */
     data class TireWorn(val carId: Int, val wear01: Float) : RaceEvent
+    /** Blue flag shown to [carId]: [lappingCarId], (nearly) a lap
+     *  ahead, is closing from behind to lap it. Fires once when the
+     *  flag comes out for a given lapping car (again if it clears
+     *  and a car comes round once more). AI cars yield on their own;
+     *  ui/ banners/warns when [carId] is the player. The steady
+     *  state is [CarSnapshot.blueFlag]. */
+    data class BlueFlag(val carId: Int, val lappingCarId: Int) : RaceEvent
+    /** Yellow flag shown to [carId]: [hazardCarId] is stopped /
+     *  spinning / wrong-way on the road ahead. Fires once when the
+     *  flag comes out for a given hazard car. AI cars lift on
+     *  their own; ui/ banners/warns when [carId] is the player.
+     *  The steady state is [CarSnapshot.yellowFlag]. */
+    data class YellowFlag(val carId: Int, val hazardCarId: Int) : RaceEvent
+    /** [carId]'s yellow flag cleared (hazard passed or moving
+     *  again): racing resumes. ui/ can banner "green" for the
+     *  player; never fires without a preceding [YellowFlag]. */
+    data class GreenFlag(val carId: Int) : RaceEvent
 }
 
 /**

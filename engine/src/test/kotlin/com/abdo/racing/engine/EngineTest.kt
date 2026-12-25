@@ -1790,4 +1790,188 @@ class EngineTest {
             race.snapshot().cars.first { !it.isPlayer }.tireWear01,
             "finished wear is frozen through the cool-down cruise")
     }
+
+    @Test
+    fun `blue flag warns a car about to be lapped and laps down counts`() {
+        // Player parked on the grid; the single AI laps the oval and
+        // comes round behind the player a full lap ahead.
+        val race = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 1, laps = 5,
+            countdownSeconds = 0f, seed = 42L))
+        val grid = race.snapshot()
+        assertTrue(grid.cars.all { !it.blueFlag && it.lapsDown == 0 },
+            "no blue flags or laps down on the grid")
+        val blueFlags = mutableListOf<RaceEvent.BlueFlag>()
+        var maxLapsDown = 0
+        var sawBlueFlagState = false
+        var second = 0
+        while (second < 240 && (blueFlags.isEmpty() || maxLapsDown < 1)) {
+            repeat(60) { race.step(1f / 60f, PlayerInput()) }
+            blueFlags += race.drainEvents()
+                .filterIsInstance<RaceEvent.BlueFlag>()
+            val player = race.snapshot().player
+            maxLapsDown = maxOf(maxLapsDown, player.lapsDown)
+            if (player.blueFlag) sawBlueFlagState = true
+            second += 1
+        }
+        assertTrue(blueFlags.isNotEmpty(),
+            "blue flag fired for the parked player after ${second}s")
+        assertTrue(blueFlags.all { it.carId == grid.player.id &&
+            it.lappingCarId != grid.player.id },
+            "flag is for the player, lapping car is the AI: $blueFlags")
+        assertTrue(sawBlueFlagState, "steady blueFlag state was visible")
+        assertTrue(maxLapsDown >= 1,
+            "player ends up a lap down, was $maxLapsDown")
+        val standing = race.snapshot().standings
+            .first { it.isPlayer }
+        assertTrue(standing.lapsDown >= 1 &&
+            (standing.gapToLeaderSeconds ?: 0f) > 0f,
+            "standings carry laps down + gap seconds: $standing")
+    }
+
+    @Test
+    fun `standings finish gap is exact and frozen through cruise`() {
+        val race = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 1, laps = 1,
+            countdownSeconds = 0f, seed = 42L))
+        var second = 0
+        while (second < 180 &&
+            race.snapshot().cars.none { !it.isPlayer && it.finished }) {
+            repeat(60) { race.step(1f / 60f, PlayerInput()) }
+            race.drainEvents()
+            second += 1
+        }
+        val standings = race.snapshot().standings
+        val winner = standings.first()
+        assertTrue(winner.finished && !winner.isPlayer,
+            "AI won the 1-lap race: $winner")
+        assertEquals(0L, winner.finishGapMs, "winner gap is zero")
+        assertEquals(0f, winner.gapToLeaderSeconds)
+        val playerRow = standings.first { it.isPlayer }
+        assertEquals(null, playerRow.finishGapMs,
+            "unfinished player has no finish gap")
+        assertTrue((playerRow.gapToLeaderSeconds ?: 0f) > 0f,
+            "live gap estimate in seconds: $playerRow")
+        // Finished leader cruising must not inflate the gap: its
+        // progress is frozen at the finish line.
+        val gapBefore = playerRow.gapToLeaderMeters
+        repeat(60 * 20) { race.step(1f / 60f, PlayerInput()) }
+        val gapAfter = race.snapshot().standings
+            .first { it.isPlayer }.gapToLeaderMeters
+        assertTrue(kotlin.math.abs(gapAfter - gapBefore) < 30f,
+            "gap frozen through cruise: $gapBefore -> $gapAfter")
+    }
+
+    @Test
+    fun `ai yields to the edge and lifts under a blue flag`() {
+        val track = Track(TrackCatalog.OVAL)
+        fun driveOnce(yieldOffset: Float?): PlayerInput {
+            val car = CarBody(CarCatalog.STARTER)
+            val (point, tangent) = track.pointAt(60f)
+            car.position = point
+            car.heading = tangent.angle()
+            car.velocity = tangent * 42f
+            val ai = AiDriver(skill = 0.7f, laneOffset = 0f,
+                personality = AiPersonality.CLEAN,
+                random = kotlin.random.Random(1L))
+            return ai.drive(car, track.nearest(point), track,
+                listOf(car), playerProgressTotal = 0f,
+                myProgressTotal = 0f, dt = 1f / 60f,
+                yieldOffset = yieldOffset)
+        }
+        val normal = driveOnce(null)
+        val yielding = driveOnce(track.halfWidth * 0.62f)
+        assertTrue(yielding.steer > normal.steer + 0.01f,
+            "yield steers toward the requested edge: " +
+                "${normal.steer} -> ${yielding.steer}")
+        assertTrue(yielding.brake >= normal.brake &&
+            yielding.throttle <= normal.throttle,
+            "yield lifts/brakes more: $normal -> $yielding")
+        assertTrue(!yielding.nitro, "no nitro while yielding")
+        // Clean drivers yield most, reckless least.
+        assertTrue(AiPersonality.CLEAN.yieldSpeedFactor <
+            AiPersonality.AGGRESSIVE.yieldSpeedFactor &&
+            AiPersonality.AGGRESSIVE.yieldSpeedFactor <
+            AiPersonality.RECKLESS.yieldSpeedFactor)
+        assertTrue(AiPersonality.CLEAN.yieldOffsetScale >
+            AiPersonality.RECKLESS.yieldOffsetScale)
+    }
+
+    @Test
+    fun `yellow flag warns cars approaching a stopped hazard`() {
+        // Player parked on the grid: launch grace first, then the
+        // player is the hazard and the AI behind gets a yellow
+        // flag, which clears green once it passes.
+        val race = RaceEngine.create(RaceConfig(
+            track = TrackCatalog.OVAL, opponentCount = 1, laps = 5,
+            countdownSeconds = 0f, seed = 42L))
+        val grid = race.snapshot()
+        assertTrue(grid.cars.all { !it.yellowFlag && !it.hazard },
+            "no yellow flags or hazards on the grid")
+        // Inside the 6s launch grace a parked car is not a hazard.
+        repeat(60 * 3) { race.step(1f / 60f, PlayerInput()) }
+        race.drainEvents()
+        assertTrue(!race.snapshot().player.hazard,
+            "launch grace: parked player not a hazard yet")
+        val yellowFlags = mutableListOf<RaceEvent.YellowFlag>()
+        val greenFlags = mutableListOf<RaceEvent.GreenFlag>()
+        var sawHazard = false
+        var sawYellowState = false
+        var second = 0
+        while (second < 120 &&
+            (yellowFlags.isEmpty() || greenFlags.isEmpty())) {
+            repeat(60) { race.step(1f / 60f, PlayerInput()) }
+            val events = race.drainEvents()
+            yellowFlags += events.filterIsInstance<RaceEvent.YellowFlag>()
+            greenFlags += events.filterIsInstance<RaceEvent.GreenFlag>()
+            val snap = race.snapshot()
+            if (snap.player.hazard) sawHazard = true
+            if (snap.cars.any { !it.isPlayer && it.yellowFlag }) {
+                sawYellowState = true
+            }
+            second += 1
+        }
+        assertTrue(sawHazard, "parked player became the hazard")
+        assertTrue(yellowFlags.isNotEmpty(),
+            "yellow flag fired for the approaching AI after ${second}s")
+        assertTrue(yellowFlags.first().hazardCarId == grid.player.id &&
+            yellowFlags.first().carId != grid.player.id,
+            "first yellow is for the AI, hazard is the player: $yellowFlags")
+        assertTrue(sawYellowState, "steady yellowFlag state was visible")
+        assertTrue(greenFlags.any { it.carId != grid.player.id },
+            "yellow cleared green after the AI passed: $greenFlags")
+    }
+
+    @Test
+    fun `ai lifts and stays off nitro under a yellow flag`() {
+        val track = Track(TrackCatalog.OVAL)
+        fun driveOnce(caution: Boolean): PlayerInput {
+            val car = CarBody(CarCatalog.STARTER)
+            val (point, tangent) = track.pointAt(60f)
+            car.position = point
+            car.heading = tangent.angle()
+            car.velocity = tangent * 42f
+            val ai = AiDriver(skill = 0.7f, laneOffset = 0f,
+                personality = AiPersonality.CLEAN,
+                random = kotlin.random.Random(1L))
+            return ai.drive(car, track.nearest(point), track,
+                listOf(car), playerProgressTotal = 0f,
+                myProgressTotal = 0f, dt = 1f / 60f,
+                caution = caution)
+        }
+        val normal = driveOnce(false)
+        val caution = driveOnce(true)
+        assertTrue(caution.brake >= normal.brake &&
+            caution.throttle <= normal.throttle,
+            "caution lifts/brakes more: $normal -> $caution")
+        assertTrue(caution.brake > normal.brake ||
+            caution.throttle < normal.throttle,
+            "caution really changes the pedals: $normal -> $caution")
+        assertTrue(!caution.nitro, "no nitro under a yellow flag")
+        // Clean drivers lift most, reckless least.
+        assertTrue(AiPersonality.CLEAN.cautionSpeedFactor <
+            AiPersonality.AGGRESSIVE.cautionSpeedFactor &&
+            AiPersonality.AGGRESSIVE.cautionSpeedFactor <
+            AiPersonality.RECKLESS.cautionSpeedFactor)
+    }
 }

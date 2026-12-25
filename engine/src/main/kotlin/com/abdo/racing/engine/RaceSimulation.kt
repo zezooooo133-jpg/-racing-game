@@ -34,6 +34,22 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         var finished = false
         var finishMs = 0L
         var finishPosition = 0
+        /** Race progress frozen at the finish (cool-down cruise keeps
+         *  adding totalProgress; gaps/laps-down must not follow it). */
+        var finishProgress = 0f
+        // Blue flag state: a car (nearly) a lap ahead closing from
+        // behind. announced id stops the event repeating every step.
+        var blueFlag = false
+        var blueFlagLappingId: Int? = null
+        var blueFlagAnnouncedId: Int? = null
+        // Yellow flag state: hazard car ahead on the road, plus
+        // whether this car is itself the hazard (stopped/spinning/
+        // wrong-way, sustained 0.5s after the launch grace).
+        var yellowFlag = false
+        var yellowHazardId: Int? = null
+        var yellowAnnouncedId: Int? = null
+        var hazard = false
+        var hazardSinceMs = -1L
         var wrongWayWarned = false
         var wrongWay = false
         var eliminated = false
@@ -386,6 +402,12 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     // wear factor into the actual grip).
                     gripMultiplier *
                         TireWear.gripMultiplier(racer.body.tireWear01),
+                    // Blue flag from last step: move to the edge away
+                    // from the lapping car (personality scales it).
+                    yieldOffset = yieldOffsetFor(racer),
+                    // Yellow flag from last step: lift, no nitro,
+                    // earlier avoidance until the hazard clears.
+                    caution = racer.yellowFlag,
                 )
             }
             CarPhysics.step(
@@ -426,6 +448,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             updateElimination()
         }
         updateRaceDirector()
+        updateBlueFlags()
+        updateYellowFlags()
 
         for (hit in Collision.resolveCars(bodies)) {
             // resolveCars indexes bodies in racer order, ids match slots.
@@ -561,6 +585,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         if (racer.lap >= config.laps) {
             racer.finished = true
             racer.finishMs = raceTimeMs
+            racer.finishProgress = racer.totalProgress
             racer.finishPosition = ++finishCounter
             events += RaceEvent.CarFinished(racer.id, racer.finishPosition, raceTimeMs)
         } else {
@@ -694,6 +719,7 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
             if (!winner.finished) {
                 winner.finished = true
                 winner.finishMs = raceTimeMs
+                winner.finishProgress = winner.totalProgress
                 winner.finishPosition = ++finishCounter
                 events += RaceEvent.CarFinished(winner.id, winner.finishPosition, raceTimeMs)
             }
@@ -798,6 +824,152 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
         racer.damage = (racer.damage + amount.coerceAtMost(0.25f)).coerceAtMost(1f)
     }
 
+    /** Progress that counts for gaps/laps-down: frozen at the finish
+     *  so the cool-down cruise cannot inflate a finished car's lead. */
+    private fun effectiveProgress(racer: Racer): Float =
+        if (racer.finished) racer.finishProgress else racer.totalProgress
+
+    /** Whole laps of race progress behind [leaderProgress]. */
+    private fun lapsDown(racer: Racer, leaderProgress: Float): Int {
+        if (track.length <= 0f) return 0
+        val behind = leaderProgress - effectiveProgress(racer)
+        return if (behind < track.length) 0
+            else (behind / track.length).toInt()
+    }
+
+    /**
+     * Blue flags: a live car gets one when another live car is at
+     * least 80% of a lap ahead in race progress and within 90m of
+     * catching it from behind (progress modulo the lap), closing at
+     * speed. Solo modes never trigger (no other car). The flag is
+     * steady state for HUD/AI yielding; the event fires once per
+     * lapping car until the flag clears. Derived from simulation
+     * state only, so replays reproduce it exactly.
+     */
+    private fun updateBlueFlags() {
+        for (racer in racers) {
+            var lapping: Racer? = null
+            var bestCatchGap = Float.MAX_VALUE
+            if (phase == RacePhase.RACING &&
+                !racer.finished && !racer.eliminated
+            ) {
+                for (other in racers) {
+                    if (other === racer || other.finished ||
+                        other.eliminated) continue
+                    val diff = other.totalProgress - racer.totalProgress
+                    if (diff < track.length * 0.8f) continue
+                    val catchGap = track.length - (diff % track.length)
+                    if (catchGap > 90f || catchGap >= bestCatchGap) continue
+                    val closing = other.body.forwardSpeed >
+                        racer.body.forwardSpeed + 1f || catchGap < 25f
+                    if (!closing || other.body.forwardSpeed < 10f) continue
+                    lapping = other
+                    bestCatchGap = catchGap
+                }
+            }
+            racer.blueFlag = lapping != null
+            racer.blueFlagLappingId = lapping?.id
+            if (lapping == null) {
+                racer.blueFlagAnnouncedId = null
+            } else if (racer.blueFlagAnnouncedId != lapping.id) {
+                racer.blueFlagAnnouncedId = lapping.id
+                events += RaceEvent.BlueFlag(racer.id, lapping.id)
+            }
+        }
+    }
+
+    /** Edge offset an AI car under a blue flag should move to: the
+     *  side away from the lapping car, or its nearer edge when the
+     *  lapping car is dead behind. Null when not yielding. */
+    private fun yieldOffsetFor(racer: Racer): Float? {
+        if (!racer.blueFlag || racer.isPlayer) return null
+        val lapping = racers.firstOrNull {
+            it.id == racer.blueFlagLappingId } ?: return null
+        val side = (lapping.body.position - racer.body.position)
+            .dot(racer.body.forward.perp())
+        val sign = when {
+            side > 0.5f -> -1f   // lapping car left: yield right
+            side < -0.5f -> 1f   // lapping car right: yield left
+            (racer.nearest?.lateral ?: 0f) >= 0f -> 1f
+            else -> -1f
+        }
+        return sign * track.halfWidth * 0.62f
+    }
+
+    /**
+     * Yellow flags: a live car stopped, spinning or wrong-way ON
+     * the road for at least 0.5s is a hazard (6s launch grace, so
+     * the grid never flags itself; off-road cars are already out
+     * of the way). Every other live car with that hazard ahead
+     * within 160m of track (progress modulo the lap, so lapped
+     * traffic counts too) is under a yellow flag until it passes
+     * the hazard or the hazard moves again, with 210m hysteresis
+     * so the flag cannot flicker at the edge. AI cars lift under
+     * it; the event fires once per hazard car, and GreenFlag
+     * fires when a shown yellow clears. Derived from simulation
+     * state only, so replays reproduce it exactly.
+     */
+    private fun updateYellowFlags() {
+        for (racer in racers) {
+            val lateral = racer.nearest?.lateral
+            val hazardNow = phase == RacePhase.RACING &&
+                raceTimeMs > 6_000L &&
+                !racer.finished && !racer.eliminated &&
+                lateral != null && abs(lateral) <= track.halfWidth &&
+                (abs(racer.body.forwardSpeed) < 3f ||
+                    abs(racer.body.spinRate) > 0.8f || racer.wrongWay)
+            if (!hazardNow) {
+                racer.hazardSinceMs = -1L
+                racer.hazard = false
+            } else {
+                if (racer.hazardSinceMs < 0L) {
+                    racer.hazardSinceMs = raceTimeMs
+                }
+                racer.hazard =
+                    raceTimeMs - racer.hazardSinceMs >= 500L
+            }
+        }
+        for (racer in racers) {
+            var hazardCar: Racer? = null
+            var bestGap = Float.MAX_VALUE
+            if (phase == RacePhase.RACING &&
+                !racer.finished && !racer.eliminated
+            ) {
+                for (other in racers) {
+                    if (other === racer || !other.hazard) continue
+                    var gap = (other.totalProgress -
+                        racer.totalProgress) % track.length
+                    if (gap < 0f) gap += track.length
+                    // Hysteresis: a shown yellow holds a little
+                    // longer than it takes to raise one.
+                    val range = if (racer.yellowFlag &&
+                        racer.yellowHazardId == other.id) 210f else 160f
+                    if (gap > range || gap >= bestGap) continue
+                    hazardCar = other
+                    bestGap = gap
+                }
+            }
+            racer.yellowFlag = hazardCar != null
+            racer.yellowHazardId = hazardCar?.id
+            when {
+                hazardCar == null -> {
+                    if (racer.yellowAnnouncedId != null &&
+                        phase == RacePhase.RACING &&
+                        !racer.finished && !racer.eliminated
+                    ) {
+                        events += RaceEvent.GreenFlag(racer.id)
+                    }
+                    racer.yellowAnnouncedId = null
+                }
+                racer.yellowAnnouncedId != hazardCar.id -> {
+                    racer.yellowAnnouncedId = hazardCar.id
+                    events += RaceEvent.YellowFlag(
+                        racer.id, hazardCar.id)
+                }
+            }
+        }
+    }
+
     private fun orderedRacers(): List<Racer> = racers.sortedWith(
             compareByDescending<Racer> { it.finished }
                 .thenBy { if (it.finished) it.finishPosition else Int.MAX_VALUE }
@@ -814,7 +986,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
     override fun snapshot(): RaceSnapshot {
         val ordered = orderedRacers()
         val ranks = ordered.mapIndexed { index, racer -> racer.id to index + 1 }.toMap()
-        val leaderProgress = ordered.firstOrNull()?.totalProgress ?: 0f
+        val leaderProgress = ordered.firstOrNull()
+            ?.let { effectiveProgress(it) } ?: 0f
+        val winnerFinishMs = racers.filter { it.finished }
+            .minOfOrNull { it.finishMs }
         return RaceSnapshot(
             phase = phase,
             countdownLeft = countdownLeft.coerceAtLeast(0f),
@@ -849,15 +1024,17 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     currentLapMs = if (phase == RacePhase.COUNTDOWN) 0L
                         else (raceTimeMs - racer.lapStartMs).coerceAtLeast(0L),
                     gapToAheadMeters = ordered.getOrNull(ranks.getValue(racer.id) - 2)
-                        ?.let { (it.totalProgress - racer.totalProgress).coerceAtLeast(0f) },
+                        ?.let { (effectiveProgress(it) -
+                            effectiveProgress(racer)).coerceAtLeast(0f) },
                     gapToAheadSeconds = ordered.getOrNull(ranks.getValue(racer.id) - 2)
                         ?.let {
-                            val meters = (it.totalProgress - racer.totalProgress)
-                                .coerceAtLeast(0f)
+                            val meters = (effectiveProgress(it) -
+                                effectiveProgress(racer)).coerceAtLeast(0f)
                             meters / racer.body.forwardSpeed.coerceAtLeast(8f)
                         },
                     gapToBehindMeters = ordered.getOrNull(ranks.getValue(racer.id))
-                        ?.let { (racer.totalProgress - it.totalProgress).coerceAtLeast(0f) },
+                        ?.let { (effectiveProgress(racer) -
+                            effectiveProgress(it)).coerceAtLeast(0f) },
                     currentSector = racer.timingSector,
                     lastSectorMs = racer.lastSectorMs,
                     bestSectorMs = racer.bestSectorMs.toList(),
@@ -898,6 +1075,10 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     nitroTimeMs = (racer.nitroSeconds * 1000f).toLong(),
                     offTrackTimeMs = (racer.offTrackSeconds * 1000f).toLong(),
                     tireWear01 = racer.body.tireWear01,
+                    lapsDown = lapsDown(racer, leaderProgress),
+                    blueFlag = racer.blueFlag,
+                    yellowFlag = racer.yellowFlag,
+                    hazard = racer.hazard,
                 )
             },
             camera = camera.current(),
@@ -927,9 +1108,22 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     eliminated = racer.eliminated,
                     totalMs = if (racer.finished) racer.finishMs else null,
                     bestLapMs = racer.bestLapMs,
-                    gapToLeaderMeters = (leaderProgress - racer.totalProgress)
-                        .coerceAtLeast(0f),
+                    gapToLeaderMeters = (leaderProgress -
+                        effectiveProgress(racer)).coerceAtLeast(0f),
                     driftScore = racer.driftScore.toLong(),
+                    lapsDown = lapsDown(racer, leaderProgress),
+                    gapToLeaderSeconds = when {
+                        index == 0 -> 0f
+                        racer.eliminated -> null
+                        racer.finished && winnerFinishMs != null ->
+                            (racer.finishMs - winnerFinishMs) / 1000f
+                        else -> (leaderProgress -
+                            effectiveProgress(racer)).coerceAtLeast(0f) /
+                            racer.body.forwardSpeed.coerceAtLeast(8f)
+                    },
+                    finishGapMs = if (racer.finished &&
+                        winnerFinishMs != null)
+                        racer.finishMs - winnerFinishMs else null,
                 )
             },
             wetness01 = wetness01,

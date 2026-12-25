@@ -357,6 +357,37 @@ class RaceRenderView @JvmOverloads constructor(
                     h * 0.03f + (row + 1) * cell, paint)
             }
         }
+        if (snap.phase == RacePhase.RACING && snap.player.blueFlag) {
+            // Blue-flag strip top-left (below the checkered final-lap
+            // strip when both show): a lapping car is coming through,
+            // let it pass. Pulsing blue, cheap rects, no text.
+            val pulse = 0.65f + 0.35f * sin(snap.raceTimeMs / 180f)
+            val stripW = min(w, h) * 0.26f
+            val stripH = min(w, h) * 0.035f
+            val top = h * 0.03f + if (snap.player.isFinalLap)
+                min(w, h) * 0.055f else 0f
+            paint.color = ((0xE6 * pulse).toInt() shl 24) or 0x1450C8
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW, top + stripH, paint)
+            paint.color = 0xE6FFFFFF.toInt()
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW * 0.08f,
+                top + stripH, paint)
+        }
+        if (snap.phase == RacePhase.RACING && snap.player.yellowFlag) {
+            // Yellow-flag strip top-left (stacked below the final-lap
+            // and blue-flag strips): hazard car ahead, slow down.
+            // Pulsing yellow with a black edge, cheap rects, no text.
+            val pulse = 0.65f + 0.35f * sin(snap.raceTimeMs / 150f)
+            val stripW = min(w, h) * 0.26f
+            val stripH = min(w, h) * 0.035f
+            val top = h * 0.03f +
+                (if (snap.player.isFinalLap) min(w, h) * 0.055f else 0f) +
+                (if (snap.player.blueFlag) min(w, h) * 0.045f else 0f)
+            paint.color = ((0xE6 * pulse).toInt() shl 24) or 0xF2C200
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW, top + stripH, paint)
+            paint.color = 0xE6111111.toInt()
+            c.drawRect(w * 0.02f, top, w * 0.02f + stripW * 0.08f,
+                top + stripH, paint)
+        }
         drawMinimap(c, w, h, snap)
         if (snap.paused) { // frozen race under ui/ pause menu
             paint.color = 0x66000000.toInt()
@@ -400,10 +431,18 @@ class RaceRenderView @JvmOverloads constructor(
         paint.style = Paint.Style.FILL
         for (car in snap.cars) {
             val cx = mx(car.position.x); val cy = my(car.position.y)
+            if (car.hazard) { // stopped/spinning on road: yellow ring
+                paint.color = 0xFFF2C200.toInt()
+                c.drawCircle(cx, cy, 7f, paint)
+            }
             if (car.isPlayer) {
                 paint.color = 0xFFFFFFFF.toInt(); c.drawCircle(cx, cy, 6f, paint)
                 paint.color = 0xFFE63B2E.toInt(); c.drawCircle(cx, cy, 4f, paint)
             } else {
+                if (car.blueFlag) { // being lapped: blue ring on minimap
+                    paint.color = 0xFF1450C8.toInt()
+                    c.drawCircle(cx, cy, 5.5f, paint)
+                }
                 paint.color = if (car.eliminated) 0xFF777777.toInt() else 0xFFBFD8FF.toInt()
                 c.drawCircle(cx, cy, 3.5f, paint)
             }

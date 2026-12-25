@@ -17,10 +17,25 @@ enum class AiPersonality(
     val mistakeRate: Float,
     /** Progress gap (m) behind the player that triggers nitro use. */
     val nitroGapMeters: Float,
+    /** Blue-flag yield: target-speed multiplier while a lapping car
+     *  comes through (clean drivers lift most, reckless least). */
+    val yieldSpeedFactor: Float,
+    /** Blue-flag yield: fraction of the requested edge offset the
+     *  driver actually takes (reckless drivers hug the line more). */
+    val yieldOffsetScale: Float,
+    /** Yellow-flag caution: target-speed multiplier while a hazard
+     *  car sits ahead (clean drivers lift most, reckless least). */
+    val cautionSpeedFactor: Float,
 ) {
-    CLEAN(aggression = 0.35f, cornerBravery = 0.95f, mistakeRate = 0.004f, nitroGapMeters = 120f),
-    AGGRESSIVE(aggression = 0.9f, cornerBravery = 1.08f, mistakeRate = 0.012f, nitroGapMeters = 60f),
-    RECKLESS(aggression = 1f, cornerBravery = 1.18f, mistakeRate = 0.03f, nitroGapMeters = 35f),
+    CLEAN(aggression = 0.35f, cornerBravery = 0.95f, mistakeRate = 0.004f, nitroGapMeters = 120f,
+        yieldSpeedFactor = 0.78f, yieldOffsetScale = 1f,
+        cautionSpeedFactor = 0.62f),
+    AGGRESSIVE(aggression = 0.9f, cornerBravery = 1.08f, mistakeRate = 0.012f, nitroGapMeters = 60f,
+        yieldSpeedFactor = 0.86f, yieldOffsetScale = 0.85f,
+        cautionSpeedFactor = 0.72f),
+    RECKLESS(aggression = 1f, cornerBravery = 1.18f, mistakeRate = 0.03f, nitroGapMeters = 35f,
+        yieldSpeedFactor = 0.93f, yieldOffsetScale = 0.65f,
+        cautionSpeedFactor = 0.82f),
 }
 
 /**
@@ -56,6 +71,15 @@ class AiDriver(
         myProgressTotal: Float,
         dt: Float,
         gripMultiplier: Float = 1f,
+        /** Blue flag: signed lateral offset (m from centerline) to
+         *  move to while a lapping car comes through, or null. The
+         *  simulation picks the edge away from the lapping car; the
+         *  personality decides how fully/slowly this driver yields. */
+        yieldOffset: Float? = null,
+        /** Yellow flag: a hazard car is stopped/spinning ahead.
+         *  The driver lifts to the personality caution factor,
+         *  stays off nitro and starts avoiding cars earlier. */
+        caution: Boolean = false,
     ): PlayerInput {
         // Human-like mistake: rare, seeded, ~1s of late braking + wander.
         // Skilled drivers err less; reckless ones err most (personality rate).
@@ -72,14 +96,22 @@ class AiDriver(
         var targetOffset = laneOffset
 
         // Avoid a slower car right ahead: swing to the emptier side.
+        // Under a yellow flag the swing starts earlier, so the field
+        // is already offset before it reaches the hazard.
+        val avoidRange = if (caution) 26f else 16f
         for (other in others) {
             if (other === car) continue
             val toOther = other.position - car.position
             val ahead = toOther.dot(car.forward)
             val side = toOther.dot(car.forward.perp())
-            if (ahead in 2f..16f && abs(side) < 3.2f) {
+            if (ahead in 2f..avoidRange && abs(side) < 3.2f) {
                 targetOffset += (if (side > 0f) -1f else 1f) * (3.5f + aggression * 2f)
             }
+        }
+        if (yieldOffset != null) {
+            // Blue flag overrides the racing line and car avoidance:
+            // get to the requested edge and stay there until it clears.
+            targetOffset = yieldOffset * personality.yieldOffsetScale
         }
         targetOffset = clamp(targetOffset, -track.halfWidth * 0.75f, track.halfWidth * 0.75f)
 
@@ -113,7 +145,16 @@ class AiDriver(
             1f - 0.06f * strength, 1f + 0.07f * strength)
 
         val skillFactor = (0.72f + skill * 0.3f) * reactionJitter
-        val targetSpeed = car.spec.maxSpeed * cornerFactor * skillFactor * rubber
+        // Yielding lifts off too, so the lapping car clears quickly
+        // instead of sitting in this car's slipstream.
+        val yieldFactor = if (yieldOffset != null)
+            personality.yieldSpeedFactor else 1f
+        // Yellow flag lifts harder than a blue-flag yield: the road
+        // ahead may be blocked, not just occupied.
+        val cautionFactor = if (caution)
+            personality.cautionSpeedFactor else 1f
+        val targetSpeed = car.spec.maxSpeed * cornerFactor *
+            skillFactor * rubber * yieldFactor * cautionFactor
 
         val throttle: Float
         val brake: Float
@@ -122,7 +163,9 @@ class AiDriver(
             speed > targetSpeed + 3f -> { throttle = 0f; brake = clamp((speed - targetSpeed) / 12f, 0.25f, 1f) }
             else -> { throttle = 0.55f; brake = 0f }
         }
-        val nitro = gap > personality.nitroGapMeters && curvature < 0.12f && car.nitroTank > 0.4f
+        val nitro = yieldOffset == null && !caution &&
+            gap > personality.nitroGapMeters &&
+            curvature < 0.12f && car.nitroTank > 0.4f
         return PlayerInput(steer = steerSmooth, throttle = throttle, brake = brake, nitro = nitro)
     }
 }
