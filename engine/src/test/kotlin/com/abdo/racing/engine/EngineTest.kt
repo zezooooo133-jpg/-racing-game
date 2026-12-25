@@ -2404,4 +2404,57 @@ class EngineTest {
             "camera shake deterministic")
         assertEquals(a.camera.fovKick01, b.camera.fovKick01)
     }
+
+    @Test
+    fun `auto quality downgrades under sustained slow frames and floors`() {
+        val gov = AutoQualityGovernor()
+        assertEquals(GraphicsSettings.preset(RenderQuality.AUTO), gov.current)
+        // Warm-up + hitches never move the tier.
+        repeat(60) { assertEquals(null, gov.onFrame(40f)) }
+        repeat(30) { assertEquals(null, gov.onFrame(250f)) }
+        assertEquals(AutoQualityGovernor.BASE_TIER, gov.tier)
+        // Sustained 25ms frames (40fps) step down rung by rung to floor.
+        var changes = 0
+        repeat(60 * 30) { if (gov.onFrame(25f) != null) changes++ }
+        assertEquals(AutoQualityGovernor.LADDER.lastIndex, gov.tier)
+        assertEquals(AutoQualityGovernor.LADDER.size - 1 - AutoQualityGovernor.BASE_TIER, changes)
+        assertTrue(gov.current.renderScale < 0.44f && !gov.current.particles)
+        assertEquals(60, gov.current.targetFps)
+    }
+
+    @Test
+    fun `auto quality upgrades only after long fast stretch, no pumping`() {
+        val gov = AutoQualityGovernor()
+        // Fast frames during warm-up/short bursts: no upgrade.
+        repeat(300) { gov.onFrame(8f) }
+        assertEquals(AutoQualityGovernor.BASE_TIER, gov.tier)
+        // ~10s+ clearly fast earns the cubemap bonus tier, then stops.
+        var changes = 0
+        repeat(60 * 30) { if (gov.onFrame(8f) != null) changes++ }
+        assertEquals(0, gov.tier)
+        assertEquals(1, changes)
+        assertEquals(ReflectionMode.CUBEMAP, gov.current.reflectionMode)
+        assertTrue(gov.current.renderScale <= 0.59f, "never above 720p ceiling")
+        // Borderline frames at budget hold the tier (hysteresis).
+        repeat(60 * 20) { assertEquals(null, gov.onFrame(16.7f)) }
+        assertEquals(0, gov.tier)
+    }
+
+    @Test
+    fun `fixed quality is never overridden by governor`() {
+        for (q in listOf(RenderQuality.LOW, RenderQuality.MEDIUM, RenderQuality.HIGH)) {
+            val gov = AutoQualityGovernor(GraphicsSettings.preset(q))
+            repeat(60 * 20) { assertEquals(null, gov.onFrame(40f)) }
+            repeat(60 * 20) { assertEquals(null, gov.onFrame(5f)) }
+            assertEquals(GraphicsSettings.preset(q), gov.current)
+        }
+        // NaN/garbage frame times are ignored, reset restores baseline.
+        val gov = AutoQualityGovernor()
+        repeat(60 * 10) { gov.onFrame(25f) }
+        assertTrue(gov.tier > AutoQualityGovernor.BASE_TIER)
+        assertEquals(null, gov.onFrame(Float.NaN))
+        gov.reset()
+        assertEquals(AutoQualityGovernor.BASE_TIER, gov.tier)
+        assertEquals(GraphicsSettings.preset(RenderQuality.AUTO), gov.current)
+    }
 }

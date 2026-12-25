@@ -31,7 +31,18 @@ class RaceRenderView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs) {
 
     var graphicsSettings: GraphicsSettings = GraphicsSettings()
-        set(v) { field = v; applyRenderScale() }
+        set(v) {
+            field = v
+            governor = AutoQualityGovernor(v)
+            effectiveSettings = governor.current
+            applyRenderScale()
+        }
+
+    // AUTO: governor measures real frame times and steps the internal
+    // resolution/effects ladder; fixed qualities pass through untouched.
+    @Volatile private var governor = AutoQualityGovernor(graphicsSettings)
+    @Volatile private var effectiveSettings: GraphicsSettings = governor.current
+    private var lastFrameNanos: Long = 0L
 
     @Volatile private var snapshot: RaceSnapshot? = null
     private val scene = GlScene(context)
@@ -48,8 +59,18 @@ class RaceRenderView @JvmOverloads constructor(
                     scene.onSurfaceCreated()
                 override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) =
                     scene.onSurfaceChanged(w, h)
-                override fun onDrawFrame(gl: GL10?) =
-                    scene.draw(snapshot, graphicsSettings, null)
+                override fun onDrawFrame(gl: GL10?) {
+                    val now = System.nanoTime()
+                    if (lastFrameNanos != 0L) {
+                        val frameMs = (now - lastFrameNanos) / 1_000_000f
+                        governor.onFrame(frameMs)?.let { next ->
+                            effectiveSettings = next
+                            post { applyRenderScale() }
+                        }
+                    }
+                    lastFrameNanos = now
+                    scene.draw(snapshot, effectiveSettings, null)
+                }
             })
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
@@ -67,7 +88,7 @@ class RaceRenderView @JvmOverloads constructor(
 
     private fun applyRenderScale() {
         if (width == 0 || height == 0) return
-        val scale = graphicsSettings.renderScale.coerceIn(0.3f, 1f)
+        val scale = effectiveSettings.renderScale.coerceIn(0.3f, 1f)
         glView.holder.setFixedSize(
             max(2, (width * scale).toInt()), max(2, (height * scale).toInt()))
     }

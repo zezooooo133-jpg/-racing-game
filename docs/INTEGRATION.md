@@ -112,6 +112,14 @@ AndroidView(factory = { GarageCarView(it) })    // carSpec / paintColor / rotati
 التفاصيل في `render/README.md`. و`settings.gradle.kts` مشترك:
 إضافة `include(":app")` من ui/ ما تتعارضش مع `include(":engine", ":render")`.
 
+جودة `AUTO` (إضافة 2026-12-25): `RaceRenderView` بيقيس زمن
+الفريمات الحقيقي وبيغذي `AutoQualityGovernor`، اللي بينزل/يطلع
+سلم دقة داخلية وتأثيرات جوه سقف الجهاز (720p أساسي، نزول لحد
+~450p بلا ظلال/جسيمات عند الضغط، ومكافأة انعكاسات cubemap لو
+الجهاز أثبت سرعة) مع تهدئة ضد النبض. ui/ ما يعملش حاجة زيادة:
+يضبط `graphicsSettings = GraphicsSettings.preset(AUTO)` والباقي
+على الرندر. الجودة الثابتة LOW/MEDIUM/HIGH بتتنفذ حرفيًا.
+
 ## الكتالوجات والجراج والشبح (إضافات 2026-12-21 ليلًا)
 - `CarCatalog.ALL` بقى ١٢ عربية (فئات `CarClass` وأسعار `priceCoins`،
   البداية مجانية) و`TrackCatalog.ALL` بقى ٨ مسارات، كل مسار له
