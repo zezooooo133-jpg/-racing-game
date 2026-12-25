@@ -1,0 +1,232 @@
+{
+ "version": 1,
+ "files": [
+  {
+   "name": "audi_r8.glb",
+   "bytes": 1938712,
+   "sha256": "60748eb118dc24a90ec8e5bf614d57b582971b97a8e6fb6042d5013084e12e43",
+   "chunks": [
+    "audi_r8.glb.00.b64",
+    "audi_r8.glb.01.b64",
+    "audi_r8.glb.02.b64"
+   ]
+  },
+  {
+   "name": "bridge.glb",
+   "bytes": 5460832,
+   "sha256": "b6bda8ddfac2a21f3042ff71843009498a22b35bfc4dde2323db0c82ac1a092e",
+   "chunks": [
+    "bridge.glb.00.b64",
+    "bridge.glb.01.b64",
+    "bridge.glb.02.b64",
+    "bridge.glb.03.b64",
+    "bridge.glb.04.b64",
+    "bridge.glb.05.b64",
+    "bridge.glb.06.b64",
+    "bridge.glb.07.b64"
+   ]
+  },
+  {
+   "name": "city_lights.glb",
+   "bytes": 444788,
+   "sha256": "32f901d81229d767f305a4c9b5fccb00e7f0aaa994783e1c59d1b33ac3c749fd",
+   "chunks": [
+    "city_lights.glb.00.b64"
+   ]
+  },
+  {
+   "name": "city_roads.glb",
+   "bytes": 1640832,
+   "sha256": "4950a0ef19689cfbe390f1d98f70b1d53605b8eb99398096c5852c145c36c1a4",
+   "chunks": [
+    "city_roads.glb.00.b64",
+    "city_roads.glb.01.b64",
+    "city_roads.glb.02.b64"
+   ]
+  },
+  {
+   "name": "gas_station.glb",
+   "bytes": 605608,
+   "sha256": "71b8c446dea6c1c88e7669a7433bba7cba4115d4e174806831e2bc889ef9c01b",
+   "chunks": [
+    "gas_station.glb.00.b64"
+   ]
+  },
+  {
+   "name": "hatchback.glb",
+   "bytes": 112620,
+   "sha256": "46752fe453f70f2583ec82ad4bd36be68899c8654a56e390dc45578f17895c4c",
+   "chunks": [
+    "hatchback.glb.00.b64"
+   ]
+  },
+  {
+   "name": "monster_truck.glb",
+   "bytes": 278956,
+   "sha256": "cc4410380aa652900729eeb3c31278702d14704379c4f53f1ac15e324af0e3c3",
+   "chunks": [
+    "monster_truck.glb.00.b64"
+   ]
+  },
+  {
+   "name": "muscle.glb",
+   "bytes": 142556,
+   "sha256": "7682808a3e73061b57f76b2411ae9dfc6e73c69a53f891f155755f54267769f3",
+   "chunks": [
+    "muscle.glb.00.b64"
+   ]
+  },
+  {
+   "name": "muscle_2.glb",
+   "bytes": 155988,
+   "sha256": "3ad8804a5afe7649aaed3303f81cbbe0b48fc147db02a962930439fd40b90dc6",
+   "chunks": [
+    "muscle_2.glb.00.b64"
+   ]
+  },
+  {
+   "name": "night_city.glb",
+   "bytes": 1143832,
+   "sha256": "c8cbc1551004156920939cf371557076f21d1f45d9eb1cee67ecf66f64e648f6",
+   "chunks": [
+    "night_city.glb.00.b64",
+    "night_city.glb.01.b64"
+   ]
+  },
+  {
+   "name": "office_building.glb",
+   "bytes": 1943524,
+   "sha256": "fdc7c901f2d23f42b0910a2c159a5025a4987513c06953dfe1d6621b3ad4d962",
+   "chunks": [
+    "office_building.glb.00.b64",
+    "office_building.glb.01.b64",
+    "office_building.glb.02.b64"
+   ]
+  },
+  {
+   "name": "phoenix.glb",
+   "bytes": 1734736,
+   "sha256": "f17f5bb89f22cb4fcd0aaf93358abc09eea3a3eaa651b2ecabe069d20286a1e6",
+   "chunks": [
+    "phoenix.glb.00.b64",
+    "phoenix.glb.01.b64",
+    "phoenix.glb.02.b64"
+   ]
+  },
+  {
+   "name": "pickup.glb",
+   "bytes": 131544,
+   "sha256": "45d7cbc1d57b479131f3af618432d4a1615f1fec921f353ca9094b83813a61c9",
+   "chunks": [
+    "pickup.glb.00.b64"
+   ]
+  },
+  {
+   "name": "police_sports.glb",
+   "bytes": 120596,
+   "sha256": "e29c5a13acdaa015fdde776b9104059028264cdf17ebe21c103286f1fa7ca678",
+   "chunks": [
+    "police_sports.glb.00.b64"
+   ]
+  },
+  {
+   "name": "police_station.glb",
+   "bytes": 635736,
+   "sha256": "07f90084ff6979455acdf2b63e323e7abe0ae3d979e919d3276732346556d0e0",
+   "chunks": [
+    "police_station.glb.00.b64"
+   ]
+  },
+  {
+   "name": "porsche_911.glb",
+   "bytes": 2089684,
+   "sha256": "d0dd7f12efe32debb649043725aaa9f30d4ef957061072594dcdebc00d99b91e",
+   "chunks": [
+    "porsche_911.glb.00.b64",
+    "porsche_911.glb.01.b64",
+    "porsche_911.glb.02.b64"
+   ]
+  },
+  {
+   "name": "road_signs.glb",
+   "bytes": 1481780,
+   "sha256": "e966a4b1926ed479d331e3ab514e6b9688d3445f7b7098716123f51af572c3fe",
+   "chunks": [
+    "road_signs.glb.00.b64",
+    "road_signs.glb.01.b64"
+   ]
+  },
+  {
+   "name": "roadster.glb",
+   "bytes": 145136,
+   "sha256": "8c6fd3d61f71398bd2dfb7a71de6f77837b748644f049c9a74dc19dcb7d77f96",
+   "chunks": [
+    "roadster.glb.00.b64"
+   ]
+  },
+  {
+   "name": "sedan.glb",
+   "bytes": 422032,
+   "sha256": "b5a8a3f486fd0c853fd7f867e79886545e1752a74d0fea40e35296fe767241a3",
+   "chunks": [
+    "sedan.glb.00.b64"
+   ]
+  },
+  {
+   "name": "sedan_pack.glb",
+   "bytes": 119140,
+   "sha256": "5d2ea4eae35994973ed14e7b9fcc32100994cb0c5f46649c0bbf1a9ea9601e63",
+   "chunks": [
+    "sedan_pack.glb.00.b64"
+   ]
+  },
+  {
+   "name": "sports_car.glb",
+   "bytes": 532888,
+   "sha256": "16d6650bb934d75c928f6de87bbdc1546c9973ef04dd1cb753162e9409b2ace9",
+   "chunks": [
+    "sports_car.glb.00.b64"
+   ]
+  },
+  {
+   "name": "sports_car_lowpoly.glb",
+   "bytes": 601504,
+   "sha256": "6549b0fcc1528ddb3a3db46e98b6a75a88c95d98ba455f39721bafbeb1c1d7dc",
+   "chunks": [
+    "sports_car_lowpoly.glb.00.b64"
+   ]
+  },
+  {
+   "name": "storefront.glb",
+   "bytes": 280536,
+   "sha256": "cdbb384f3e0bb9d312df0fd2f2ec46d76a361876c74d6c14d558c955db3b3455",
+   "chunks": [
+    "storefront.glb.00.b64"
+   ]
+  },
+  {
+   "name": "suv.glb",
+   "bytes": 138336,
+   "sha256": "ee3fcc535284ea523d741750ed8839cdd6fc93a967bc07bea4a299f7865f615f",
+   "chunks": [
+    "suv.glb.00.b64"
+   ]
+  },
+  {
+   "name": "tree.glb",
+   "bytes": 98716,
+   "sha256": "b90ba6d6870896dfa5897f56bd8db7069feb351d7453b524ac8a2580d11ca1e2",
+   "chunks": [
+    "tree.glb.00.b64"
+   ]
+  },
+  {
+   "name": "tunnel.glb",
+   "bytes": 70356,
+   "sha256": "854d6822d43d784097464cd8482c135a6160a8caa0cb4c3851ff9a2fc97a0bb3",
+   "chunks": [
+    "tunnel.glb.00.b64"
+   ]
+  }
+ ]
+}
