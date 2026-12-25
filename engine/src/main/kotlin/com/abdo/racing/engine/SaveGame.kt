@@ -61,6 +61,51 @@ data class CarGarageState(
         equipped[slot]?.let { CustomCatalog.byId(it) } ?: CustomCatalog.defaultFor(slot)
 }
 
+/**
+ * Player choices that must survive between sessions, stored inside
+ * [SaveGame] so ui/ has exactly one file to keep: difficulty, driving
+ * assists, camera view, the last free-race mode/track (the "race
+ * again" button), and music/sfx/haptics for the settings screen.
+ * Graphics quality stays [SaveGame.quality] beside it.
+ *
+ * Values are clamped by [normalized] (volumes and steering assist
+ * 0..1, unknown track falls back to the city loop, CAREER /
+ * DAILY_CHALLENGE fall back to QUICK_RACE because those modes build
+ * their config from Career / DailyChallenge, not from last-race).
+ * Encode/decode and [SaveGame.lastRaceConfig] normalize first, so a
+ * settings screen can hand over raw slider values safely.
+ */
+data class PlayerSettings(
+    val difficulty: Difficulty = Difficulty.NORMAL,
+    val assists: DrivingAssists = DrivingAssists.OFF,
+    val cameraMode: CameraMode = CameraMode.CHASE,
+    val lastMode: RaceMode = RaceMode.QUICK_RACE,
+    val lastTrackId: String = TrackCatalog.CITY_LOOP.id,
+    /** 0..1 music volume for ui/ audio. */
+    val musicVolume: Float = 0.7f,
+    /** 0..1 effects volume for ui/ audio. */
+    val sfxVolume: Float = 0.9f,
+    val haptics: Boolean = true,
+) {
+    fun normalized(): PlayerSettings = copy(
+        assists = assists.copy(
+            steeringAssist = assists.steeringAssist
+                .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f),
+        lastMode = when (lastMode) {
+            RaceMode.CAREER, RaceMode.DAILY_CHALLENGE -> RaceMode.QUICK_RACE
+            else -> lastMode
+        },
+        lastTrackId = TrackCatalog.byId(lastTrackId)?.id
+            ?: TrackCatalog.CITY_LOOP.id,
+        musicVolume = musicVolume.takeIf { it.isFinite() }
+            ?.coerceIn(0f, 1f) ?: DEFAULT.musicVolume,
+        sfxVolume = sfxVolume.takeIf { it.isFinite() }
+            ?.coerceIn(0f, 1f) ?: DEFAULT.sfxVolume,
+    )
+
+    companion object { val DEFAULT = PlayerSettings() }
+}
+
 data class SaveGame(
     val coins: Long = 0L,
     val ownedCarIds: Set<String> = setOf(CarCatalog.STARTER.id),
@@ -79,7 +124,34 @@ data class SaveGame(
     val lastDailyClaimDay: Long = -1L,
     val dailyStreak: Int = 0,
     val quality: RenderQuality = RenderQuality.AUTO,
+    /** Difficulty/assists/camera/last race/audio choices; old saves
+     *  without the settings line decode with [PlayerSettings.DEFAULT]. */
+    val settings: PlayerSettings = PlayerSettings.DEFAULT,
 ) {
+    /**
+     * The free race the player last set up, ready to hand to
+     * [RaceEngine.create]: selected car with its garage upgrades,
+     * last mode/track (track defaults for weather, surface, laps and
+     * time of day), saved difficulty and assists. ui/ applies
+     * [PlayerSettings.cameraMode] via `engine.setCameraMode` and
+     * [quality] via `GraphicsSettings.preset`. Career rounds and the
+     * daily challenge keep their own config builders.
+     */
+    fun lastRaceConfig(): RaceConfig {
+        val s = settings.normalized()
+        val track = TrackCatalog.byId(s.lastTrackId) ?: TrackCatalog.CITY_LOOP
+        return RaceConfig(
+            mode = s.lastMode,
+            track = track,
+            playerCar = effectiveSpec(selectedCarId) ?: CarCatalog.STARTER,
+            weather = track.defaultWeather,
+            surface = track.defaultSurface,
+            laps = track.recommendedLaps,
+            difficulty = s.difficulty,
+            assists = s.assists,
+        )
+    }
+
     /** Spec the race actually simulates for [carId] (base + its upgrades). */
     fun effectiveSpec(carId: String): CarSpec? {
         val base = CarCatalog.byId(carId) ?: return null
@@ -155,11 +227,19 @@ data class SaveGame(
         }
         val lapsText = bestLapMsByTrack.entries.sortedBy { it.key }
             .joinToString(";") { "${it.key},${it.value}" }
+        val s = settings.normalized()
+        val settingsText = listOf(
+            s.difficulty.name, s.assists.steeringAssist,
+            if (s.assists.brakeAssist) 1 else 0,
+            if (s.assists.autoAccelerate) 1 else 0,
+            s.cameraMode.name, s.lastMode.name, s.lastTrackId,
+            s.musicVolume, s.sfxVolume, if (s.haptics) 1 else 0,
+        ).joinToString(",")
         return listOf(
             "save1", coins, set(ownedCarIds), selectedCarId, garageText,
             set(ownedCustomIds), stats.encode(), set(unlockedAchievementIds),
             careerText, set(completedChampionshipIds), lapsText,
-            lastDailyClaimDay, dailyStreak, quality.name,
+            lastDailyClaimDay, dailyStreak, quality.name, settingsText,
         ).joinToString("\n")
     }
 
@@ -170,7 +250,8 @@ data class SaveGame(
         /** Null on malformed/unknown input; unknown ids inside are dropped. */
         fun decode(text: String): SaveGame? {
             val lines = text.split("\n")
-            if (lines.size != 14 || lines[0] != "save1") return null
+            // 14 lines = pre-settings save; 15 adds the settings line.
+            if (lines.size !in 14..15 || lines[0] != "save1") return null
             val coins = lines[1].toLongOrNull()?.takeIf { it >= 0 } ?: return null
             fun idSet(s: String, valid: (String) -> Boolean): Set<String> =
                 if (s.isEmpty()) emptySet() else s.split(",").filter(valid).toSet()
@@ -210,6 +291,30 @@ data class SaveGame(
             val streak = lines[12].toIntOrNull()?.takeIf { it in 0..7 } ?: return null
             val quality = RenderQuality.entries.firstOrNull { it.name == lines[13] }
                 ?: return null
+            val settings = if (lines.size == 14) PlayerSettings.DEFAULT
+            else {
+                val p = lines[14].split(",")
+                if (p.size != 10) return null
+                fun flag(v: String): Boolean? = when (v) {
+                    "0" -> false; "1" -> true; else -> null
+                }
+                PlayerSettings(
+                    difficulty = Difficulty.entries
+                        .firstOrNull { it.name == p[0] } ?: return null,
+                    assists = DrivingAssists(
+                        steeringAssist = p[1].toFloatOrNull() ?: return null,
+                        brakeAssist = flag(p[2]) ?: return null,
+                        autoAccelerate = flag(p[3]) ?: return null),
+                    cameraMode = CameraMode.entries
+                        .firstOrNull { it.name == p[4] } ?: return null,
+                    lastMode = RaceMode.entries
+                        .firstOrNull { it.name == p[5] } ?: return null,
+                    lastTrackId = p[6],
+                    musicVolume = p[7].toFloatOrNull() ?: return null,
+                    sfxVolume = p[8].toFloatOrNull() ?: return null,
+                    haptics = flag(p[9]) ?: return null,
+                ).normalized()
+            }
             return SaveGame(
                 coins = coins, ownedCarIds = owned, selectedCarId = selected,
                 garage = garage,
@@ -221,6 +326,7 @@ data class SaveGame(
                 completedChampionshipIds = idSet(lines[9]) { Career.byId(it) != null },
                 bestLapMsByTrack = laps, lastDailyClaimDay = lastDay,
                 dailyStreak = streak, quality = quality,
+                settings = settings,
             )
         }
     }

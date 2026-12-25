@@ -2066,4 +2066,68 @@ class EngineTest {
         assertEquals(DrivingAssists.OFF,
             RaceReplay.decode(legacy)!!.assists)
     }
+
+    @Test
+    fun `player settings round trip inside the save`() {
+        val settings = PlayerSettings(
+            difficulty = Difficulty.HARD, assists = DrivingAssists.CASUAL,
+            cameraMode = CameraMode.HOOD, lastMode = RaceMode.ELIMINATION,
+            lastTrackId = TrackCatalog.FOREST.id,
+            musicVolume = 0.25f, sfxVolume = 0f, haptics = false)
+        val save = SaveGame(coins = 123, settings = settings)
+        assertEquals(save, SaveGame.decode(save.encode()))
+        // A pre-settings save (14 lines) still decodes, defaults in.
+        val legacy = save.encode().lines().dropLast(1).joinToString("\n")
+        val restored = SaveGame.decode(legacy)!!
+        assertEquals(123L, restored.coins)
+        assertEquals(PlayerSettings.DEFAULT, restored.settings)
+        // A corrupt settings line rejects the file, never half-applies.
+        assertEquals(null, SaveGame.decode(
+            save.encode().replace("HARD", "INSANE")))
+        assertEquals(null, SaveGame.decode(save.encode() + "\nextra"))
+    }
+
+    @Test
+    fun `player settings normalize raw slider values`() {
+        val wild = PlayerSettings(
+            assists = DrivingAssists(steeringAssist = 2.5f),
+            lastMode = RaceMode.CAREER, lastTrackId = "nowhere",
+            musicVolume = -1f, sfxVolume = Float.NaN).normalized()
+        assertEquals(1f, wild.assists.steeringAssist)
+        assertEquals(RaceMode.QUICK_RACE, wild.lastMode,
+            "career builds its own config, not last-race")
+        assertEquals(TrackCatalog.CITY_LOOP.id, wild.lastTrackId)
+        assertEquals(0f, wild.musicVolume)
+        assertEquals(PlayerSettings.DEFAULT.sfxVolume, wild.sfxVolume)
+        // Encoding normalizes too, so the stored file is always sane.
+        val stored = SaveGame(settings = wild.copy(musicVolume = 9f))
+        assertEquals(1f, SaveGame.decode(stored.encode())!!
+            .settings.musicVolume)
+    }
+
+    @Test
+    fun `last race config rebuilds the saved free race`() {
+        var save = SaveGame(coins = 9000).buyCar("sport")!!
+            .buyUpgrade("sport", UpgradeType.ENGINE)!!
+        save = save.copy(settings = PlayerSettings(
+            difficulty = Difficulty.PRO, assists = DrivingAssists.CASUAL,
+            cameraMode = CameraMode.CHASE_FAR,
+            lastMode = RaceMode.TIME_TRIAL,
+            lastTrackId = TrackCatalog.FOREST.id))
+        val config = save.lastRaceConfig()
+        assertEquals(RaceMode.TIME_TRIAL, config.mode)
+        assertEquals(TrackCatalog.FOREST, config.track)
+        assertEquals(Weather.RAIN, config.weather, "track default weather")
+        assertEquals(SurfaceType.GRAVEL, config.surface)
+        assertEquals(TrackCatalog.FOREST.recommendedLaps, config.laps)
+        assertEquals(Difficulty.PRO, config.difficulty)
+        assertEquals(DrivingAssists.CASUAL, config.assists)
+        assertTrue(config.playerCar.maxSpeed > CarCatalog.SPORT.maxSpeed,
+            "selected car carries its garage upgrades")
+        // And it actually starts a race in that shape.
+        val engine = RaceEngine.create(config.copy(countdownSeconds = 0f))
+        engine.setCameraMode(save.settings.cameraMode)
+        assertEquals(CameraMode.CHASE_FAR, engine.snapshot().camera.mode)
+        assertEquals(1, engine.snapshot().cars.size, "time trial is solo")
+    }
 }
