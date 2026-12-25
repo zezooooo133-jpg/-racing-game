@@ -20,7 +20,7 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, "render/src/main/assets/models")
 PACK = os.path.join(ROOT, "assets/pack")
-CHUNK = 3_000_000  # bytes of base64 text per chunk file
+CHUNK = 1_000_000  # push tooling rejects ~5MB+ request bodies (HTTP 413)  # bytes of base64 text per chunk file
 
 
 def main() -> None:
