@@ -1,0 +1,100 @@
+{
+ "files": [
+  {
+   "path": "app/src/main/res/font/changa_bold.ttf",
+   "bytes": 70492,
+   "sha256": "589e2bf7938c6c8b9f3c5419277200cd13e0aa97ebef319d69b6821c6ee887f8",
+   "chunks": [
+    "font-changa_bold.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/changa_extrabold.ttf",
+   "bytes": 70188,
+   "sha256": "8596753c1f3db3cce39026c5c4c5aef1dc64d05d7338b45d465971f977f3a887",
+   "chunks": [
+    "font-changa_extrabold.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/tajawal_black.ttf",
+   "bytes": 59028,
+   "sha256": "da582a579d3200869535dc994d2349608a8582042f8776b3679b157015db287c",
+   "chunks": [
+    "font-tajawal_black.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/tajawal_bold.ttf",
+   "bytes": 59988,
+   "sha256": "0342ab6b74b6bd1b4b5bf7beda45a9734a2b3147a31e8a3a45b6a3417a52d9d7",
+   "chunks": [
+    "font-tajawal_bold.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/tajawal_extrabold.ttf",
+   "bytes": 59648,
+   "sha256": "3d1298b747c22579f9e1bdeb0d4165064cb17f7e66145e2f43f9deb12ad7a2cf",
+   "chunks": [
+    "font-tajawal_extrabold.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/tajawal_medium.ttf",
+   "bytes": 62280,
+   "sha256": "1ff8bd943a261c9dd7906bdb1993cab87b6d925a7fb5f848cdb51ed301531090",
+   "chunks": [
+    "font-tajawal_medium.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/font/tajawal_regular.ttf",
+   "bytes": 60364,
+   "sha256": "6882892da3e03527d5db2bbab3b48bde6ef2e878a43f522d1a4eebda90010a19",
+   "chunks": [
+    "font-tajawal_regular.ttf.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/mipmap-hdpi/ic_launcher.png",
+   "bytes": 3379,
+   "sha256": "f0683993fa9ec2d26d35a1116e76d58a770503cb2dedf6da759a64f5c9649d74",
+   "chunks": [
+    "mipmap-hdpi-ic_launcher.png.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/mipmap-mdpi/ic_launcher.png",
+   "bytes": 2226,
+   "sha256": "23d1686c2647403f882d1cb4a6d1dfffd93d7ef8cd3fe240dafb05decda67593",
+   "chunks": [
+    "mipmap-mdpi-ic_launcher.png.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+   "bytes": 4556,
+   "sha256": "15c4be2dd41427509fb360a90b33e3fb5c38ffdc0cd14b414f2ea031b59708d0",
+   "chunks": [
+    "mipmap-xhdpi-ic_launcher.png.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+   "bytes": 7252,
+   "sha256": "fdff6bbcd114c1ac464e341877509961030b28c28a7dd1edf4cd9ae1c38e0e0e",
+   "chunks": [
+    "mipmap-xxhdpi-ic_launcher.png.00.b64"
+   ]
+  },
+  {
+   "path": "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+   "bytes": 9006,
+   "sha256": "f5710ce91b6f178b10de7db07dd927b30834c5c6221e9f671c038ffc29adfbdd",
+   "chunks": [
+    "mipmap-xxxhdpi-ic_launcher.png.00.b64"
+   ]
+  }
+ ]
+}

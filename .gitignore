@@ -25,3 +25,11 @@ signing/
 
 # Decoded from assets/pack by Gradle (pack is the committed source)
 render/src/main/assets/models/*.glb
+
+# Decoded from app/res-pack by Gradle (pack is the committed source)
+app/src/main/res/font/*.ttf
+app/src/main/res/mipmap-*/ic_launcher.png
+# Test-only models and the Gradle wrapper jar are binary and stay out of
+# the text-only repo push; see docs/STATUS.md (ui slice integration).
+assets-test/*.glb
+gradle/wrapper/gradle-wrapper.jar

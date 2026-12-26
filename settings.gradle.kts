@@ -18,4 +18,4 @@ rootProject.name = "racing-game"
 // separate Android 3D renderer module. The Android app module arrives
 // with the ui/ work; add include(":app") here when ui/ lands
 // (shared file — agree before editing).
-include(":engine", ":render")
+include(":engine", ":render", ":app")

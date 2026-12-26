@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Working name chosen by the assistant, not by Abdo: pending his decision.
+         Arabic in-app wordmark reads this resource, so changing the name here
+         changes the launcher label and the menu title together. -->
+    <string name="app_name">على الآخر</string>
+</resources>
