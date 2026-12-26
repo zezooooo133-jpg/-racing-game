@@ -581,7 +581,11 @@ LOW بتخفف/تطفي أجزاء منها تلقائيًا. ui/ ما يعمل�
   رفع Release assets. بناء Gradle بيفكها تلقائيًا في
   `render/src/main/assets/models/` قبل البناء (مهمة decodeAssetPack
   في render/build.gradle.kts) — clone عادي + build = الموديلات
-  الحقيقية، من غير أي خطوة يدوية. إعادة التوليد:
+  الحقيقية، من غير أي خطوة يدوية. (إصلاح 2026-12-26:
+  المهمة بتستورد `java.util.Base64` و
+  `java.security.MessageDigest` صراحة، لأن `java.`
+  المؤهلة جوه Kotlin DSL بتتحول لـJavaPluginExtension
+  وبتكسر الـconfiguration من clean clone.) إعادة التوليد:
   `python3 tools/optimize_glb.py` ثم `python3 tools/pack_assets.py`.
   التفاصيل والأحجام والمثلثات في `assets/OPTIMIZED.md`.
 

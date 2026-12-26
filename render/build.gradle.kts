@@ -1,3 +1,6 @@
+import java.security.MessageDigest
+import java.util.Base64
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -53,11 +56,11 @@ val decodeAssetPack by tasks.registering {
             val b64 = chunks.joinToString("") {
                 File(packDir, it).readText().trim()
             }
-            val data = java.util.Base64.getDecoder().decode(b64)
+            val data = Base64.getDecoder().decode(b64)
             require(data.size.toLong() == bytes.toLong()) {
                 "asset pack size mismatch: $name"
             }
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val digest = MessageDigest.getInstance("SHA-256")
                 .digest(data).joinToString("") { "%02x".format(it) }
             require(digest == sha) { "asset pack sha256 mismatch: $name" }
             File(outDir, name).writeBytes(data)
