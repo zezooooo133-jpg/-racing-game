@@ -392,8 +392,79 @@ data class SaveGame(
         ).joinToString("\n")
     }
 
+    /**
+     * Safe text backup of this save for ui/ to write to a file or share
+     * (roadmap: «نسخ احتياطي آمن للحفظ»). Additive only: the payload is
+     * the unchanged [encode] output, wrapped in a versioned header and
+     * an FNV-1a 32-bit checksum line so [importBackup] can tell a whole,
+     * untampered backup from a truncated or hand-edited one:
+     *
+     * ```
+     * racing-save-backup v1
+     * fnv1a32:<8 lowercase hex digits, checksum of the payload below>
+     * <encode() payload, unchanged>
+     * ```
+     *
+     * The checksum guards against corruption/truncation, not against a
+     * deliberate forger who recomputes it; it is not a signature.
+     */
+    fun exportBackup(): String {
+        // Checksum the payload without trailing newlines: encode() ends
+        // with an empty last line when no race token is stored, and
+        // importBackup trims surrounding whitespace, so both sides must
+        // checksum the same canonical payload. decode() reads the
+        // trimmed payload identically (missing token line = "").
+        val payload = encode().trimEnd('\n')
+        return "racing-save-backup v$BACKUP_VERSION\n" +
+            "fnv1a32:${backupChecksumHex(payload)}\n" + payload
+    }
+
     companion object {
         private val RACE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
+        /** Backup wrapper version written by [exportBackup]. */
+        const val BACKUP_VERSION = 1
+
+        private val BACKUP_HEADER =
+            Regex("racing-save-backup v(\\d+)")
+        private val BACKUP_CHECKSUM_LINE =
+            Regex("fnv1a32:([0-9a-f]{8})")
+
+        /** FNV-1a 32-bit over the payload's UTF-8 bytes, 8 hex digits. */
+        private fun backupChecksumHex(payload: String): String {
+            var hash = 2166136261u // FNV offset basis
+            for (byte in payload.encodeToByteArray()) {
+                hash = hash xor (byte.toUInt() and 0xFFu)
+                hash *= 16777619u // FNV prime
+            }
+            return hash.toString(16).padStart(8, '0')
+        }
+
+        /**
+         * Restore a backup written by [exportBackup]. Returns null —
+         * changing nothing, so ui/ keeps the current save — when the
+         * header is missing/wrong, the wrapper version is newer than
+         * [BACKUP_VERSION] (future backup this build cannot read), the
+         * checksum line is malformed or does not match the payload
+         * (any single-character corruption, edit or truncation), or the
+         * payload itself fails [decode]. Surrounding whitespace and
+         * blank lines, and CRLF line endings from a file that travelled
+         * through another app, are tolerated.
+         */
+        fun importBackup(text: String): SaveGame? {
+            val lines = text.replace("\r\n", "\n").replace('\r', '\n')
+                .trim().split("\n")
+            if (lines.size < 3) return null
+            val version = BACKUP_HEADER.matchEntire(lines[0].trim())
+                ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            if (version != BACKUP_VERSION) return null
+            val expected = BACKUP_CHECKSUM_LINE
+                .matchEntire(lines[1].trim())?.groupValues?.get(1)
+                ?: return null
+            val payload = lines.drop(2).joinToString("\n")
+            if (backupChecksumHex(payload) != expected) return null
+            return decode(payload)
+        }
 
         fun dailyRewardCoins(streak: Int): Int =
             200 + 100 * (streak.coerceIn(1, 7) - 1)

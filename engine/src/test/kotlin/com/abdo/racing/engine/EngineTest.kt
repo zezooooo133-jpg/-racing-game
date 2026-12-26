@@ -3041,4 +3041,103 @@ class EngineTest {
         fading.render(after)
         assertTrue(after.all { it == 0f }, "silent after fade-out")
     }
+
+    /** A save with something in every field, for backup round-trips. */
+    private fun richSave(): SaveGame {
+        var save = SaveGame(coins = 50_000).buyCar("drift")!!
+            .buyUpgrade("drift", UpgradeType.ENGINE)!!
+            .buyUpgrade("drift", UpgradeType.TIRES)!!
+            .buyCustom("paint_gold")!!
+        save = save.equipCustom("drift", "paint_gold")!!
+            .copy(
+                stats = PlayerStats(races = 12, wins = 5, podiums = 9),
+                unlockedAchievementIds = setOf("first_race", "first_win"),
+                careerProgress = mapOf("rookie_cup" to
+                    CareerProgress("rookie_cup", 2, 50, 2, 2)),
+                completedChampionshipIds = setOf("rookie_cup"),
+                lastDailyClaimDay = 20_000L, dailyStreak = 4,
+                quality = RenderQuality.MEDIUM,
+                settings = PlayerSettings(
+                    difficulty = Difficulty.HARD,
+                    assists = DrivingAssists(steeringAssist = 0.25f,
+                        brakeAssist = true, autoAccelerate = false),
+                    cameraMode = CameraMode.HOOD,
+                    lastMode = RaceMode.TIME_TRIAL,
+                    lastTrackId = TrackCatalog.OVAL.id,
+                    musicVolume = 0.3f, sfxVolume = 0.6f, haptics = false),
+                lastSettledRaceId = "race-2026-12-26-001")
+        return save.recordBestLap("city_loop", 61_000)!!
+            .recordBestLap("oval", 45_500)!!
+    }
+
+    @Test
+    fun `save backup round trips a rich save exactly`() {
+        val save = richSave()
+        val backup = save.exportBackup()
+        assertTrue(backup.startsWith("racing-save-backup v1\nfnv1a32:"),
+            "versioned header + checksum line")
+        assertEquals(save, SaveGame.importBackup(backup),
+            "rich save survives export/import unchanged")
+        // The plain encode/decode contract is untouched by the wrapper.
+        assertEquals(save, SaveGame.decode(save.encode()))
+        // A fresh save (empty race token, trailing empty encode line)
+        // round-trips too.
+        assertEquals(SaveGame(),
+            SaveGame.importBackup(SaveGame().exportBackup()))
+    }
+
+    @Test
+    fun `save backup rejects a single corrupted character`() {
+        val backup = richSave().exportBackup()
+        // Flip one digit inside the payload (the coins line).
+        val payloadStart = backup.indexOf("save1")
+        val digitAt = backup.indexOfFirst { it.isDigit() }
+            .let { backup.indexOf('\n', payloadStart) + 1 }
+        val flipped = if (backup[digitAt] == '9') '8' else '9'
+        val corrupted = backup.replaceRange(digitAt, digitAt + 1,
+            flipped.toString())
+        assertTrue(corrupted != backup)
+        assertEquals(null, SaveGame.importBackup(corrupted),
+            "one changed payload character breaks the checksum")
+        // Corrupting the checksum itself is rejected as well.
+        val sumAt = backup.indexOf("fnv1a32:") + "fnv1a32:".length
+        val badSum = backup.replaceRange(sumAt, sumAt + 1,
+            if (backup[sumAt] == '0') "1" else "0")
+        assertEquals(null, SaveGame.importBackup(badSum),
+            "tampered checksum line rejected")
+    }
+
+    @Test
+    fun `save backup rejects truncation wrong header and future version`() {
+        val backup = richSave().exportBackup()
+        assertEquals(null,
+            SaveGame.importBackup(backup.dropLast(20)),
+            "truncated backup rejected")
+        assertEquals(null,
+            SaveGame.importBackup(backup.substringBeforeLast("\n")),
+            "backup missing its last line rejected")
+        assertEquals(null, SaveGame.importBackup(
+            backup.replaceFirst("racing-save-backup v1", "racing-save v1")),
+            "wrong header rejected")
+        assertEquals(null, SaveGame.importBackup(
+            backup.replaceFirst("racing-save-backup v1",
+                "racing-save-backup v99")),
+            "future backup version rejected, not guessed at")
+        assertEquals(null, SaveGame.importBackup(""),
+            "empty text rejected")
+        assertEquals(null, SaveGame.importBackup(richSave().encode()),
+            "a bare encode() payload is not a backup")
+    }
+
+    @Test
+    fun `save backup tolerates surrounding whitespace and crlf`() {
+        val save = richSave()
+        val backup = save.exportBackup()
+        assertEquals(save, SaveGame.importBackup(
+            "\n\n   \n$backup\n\n  \t\n"),
+            "blank lines/spaces around the backup are fine")
+        assertEquals(save, SaveGame.importBackup(
+            backup.replace("\n", "\r\n") + "\r\n"),
+            "CRLF from a file shared through another app is fine")
+    }
 }
