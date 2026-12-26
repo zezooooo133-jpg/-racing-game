@@ -84,6 +84,10 @@ data class RaceReplay(
      *  raw inputs, so playback needs the same assists to shape
      *  them identically. */
     val assists: DrivingAssists = DrivingAssists.OFF,
+    /** Garage cosmetics the player car wore (stock for recordings
+     *  made before customization reached the renderer). Visual only;
+     *  playback looks like the live race did. */
+    val playerCustomization: CarCustomization = CarCustomization.DEFAULT,
     /** One packed input per fixed step (see packReplayStep). */
     val steps: List<Int>,
     /** Reset-to-track pressed after the last recorded step. */
@@ -103,6 +107,7 @@ data class RaceReplay(
         weatherChangeSeconds = weatherChangeSeconds,
         difficulty = difficulty,
         assists = assists,
+        playerCustomization = playerCustomization,
         recordReplay = false, // playback does not re-record itself
     )
 
@@ -129,6 +134,9 @@ data class RaceReplay(
         out.appendLine("difficulty=${difficulty ?: ""}")
         out.appendLine("assists=${assists.steeringAssist}," +
             "${assists.brakeAssist},${assists.autoAccelerate}")
+        val cu = playerCustomization.normalized()
+        out.appendLine("customization=${cu.paintId},${cu.wheelsId}," +
+            "${cu.spoilerId},${cu.decalId},${cu.neonId}")
         out.appendLine("trailingReset=$trailingReset")
         out.appendLine("stepCount=${steps.size}")
         out.appendLine("checksum=${checksum(steps)}")
@@ -191,6 +199,7 @@ data class RaceReplay(
                 weatherChangeSeconds = config.weatherChangeSeconds,
                 difficulty = config.difficulty,
                 assists = config.assists,
+                playerCustomization = config.playerCustomization,
                 steps = steps, trailingReset = trailingReset,
             )
 
@@ -306,6 +315,15 @@ data class RaceReplay(
                             autoAccelerate = parts[2].toBooleanStrict(),
                         )
                     } ?: DrivingAssists.OFF,
+                    // Optional: pre-customization recordings have no
+                    // line and play back stock, as they looked live.
+                    playerCustomization = fields["customization"]
+                        ?.let { line ->
+                            val parts = line.split(",")
+                            if (parts.size != 5) return null
+                            CarCustomization(parts[0], parts[1], parts[2],
+                                parts[3], parts[4]).normalized()
+                        } ?: CarCustomization.DEFAULT,
                     steps = steps,
                     trailingReset = fields["trailingReset"]
                         ?.toBooleanStrict() ?: false,

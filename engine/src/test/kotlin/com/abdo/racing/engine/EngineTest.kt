@@ -2906,4 +2906,54 @@ class EngineTest {
         assertTrue(cues.onEvents(listOf(RaceEvent.GreenLight)).isEmpty(),
             "disabled means no pulses")
     }
+
+    @Test
+    fun `equipped customization reaches race snapshot and last race config`() {
+        var save = SaveGame(coins = 100_000)
+        for (id in listOf("paint_blue", "wheels_chrome", "spoiler_carbon",
+            "decal_flames", "neon_cyan")) {
+            save = save.buyCustom(id)!!
+            save = save.equipCustom(save.selectedCarId, id)!!
+        }
+        val custom = save.customizationFor(save.selectedCarId)
+        assertEquals("paint_blue", custom.paintId)
+        assertEquals(0xFF00E5FF, custom.neonArgb)
+        assertEquals(custom, save.lastRaceConfig().playerCustomization,
+            "race again wears the fitted cosmetics")
+        assertEquals(CarCustomization.DEFAULT,
+            save.customizationFor("hyper"), "unowned car stays stock")
+        val engine = RaceEngine.create(save.lastRaceConfig()
+            .copy(countdownSeconds = 0f, opponentCount = 2))
+        val snap = engine.snapshot()
+        assertEquals(custom, snap.player.customization,
+            "player snapshot carries cosmetics for the renderer")
+        assertTrue(snap.cars.filter { !it.isPlayer }
+            .all { it.customization == null }, "AI keeps stock tint")
+        // Unknown / wrong-slot ids normalize to free defaults.
+        val wild = CarCustomization(paintId = "neon_cyan",
+            neonId = "nope").normalized()
+        assertEquals("paint_red", wild.paintId)
+        assertEquals(0L, wild.neonArgb)
+    }
+
+    @Test
+    fun `replay keeps customization and old recordings decode stock`() {
+        val custom = CarCustomization(paintId = "paint_gold",
+            wheelsId = "wheels_sport", spoilerId = "spoiler_gt",
+            decalId = "decal_stripes", neonId = "neon_magenta")
+        val engine = RaceEngine.create(RaceConfig(
+            countdownSeconds = 0f, opponentCount = 1,
+            playerCustomization = custom))
+        repeat(30) { engine.step(1f / 60f, PlayerInput(throttle = 1f)) }
+        val replay = engine.replay()!!
+        val decoded = RaceReplay.decode(replay.encode())!!
+        assertEquals(custom, decoded.playerCustomization)
+        assertEquals(custom, decoded.config().playerCustomization)
+        val legacy = replay.encode().lines()
+            .filter { !it.startsWith("customization=") }
+            .joinToString("\n")
+        assertEquals(CarCustomization.DEFAULT,
+            RaceReplay.decode(legacy)!!.playerCustomization,
+            "pre-customization recording plays back stock")
+    }
 }

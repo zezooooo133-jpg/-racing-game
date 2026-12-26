@@ -192,8 +192,17 @@ LOW بتخفف/تطفي أجزاء منها تلقائيًا. ui/ ما يعمل�
   `equipCustom` / `selectCar` ترجع SaveGame جديد أو null (عملات ما
   تكفيش/مملوك/آخر مستوى)، و`effectiveSpec(carId)` هو الـ CarSpec
   اللي يتبني بيه السباق بعد الترقيات. التخصيص من `CustomCatalog`
-  (PAINT/WHEELS/SPOILER/DECAL/NEON، ألوان ARGB للدهان والنيون)
-  والرندر يقرأ `garage[carId].equippedOption(slot)`.
+  (PAINT/WHEELS/SPOILER/DECAL/NEON، ألوان ARGB للدهان والنيون).
+- التخصيص المركب باين في السباق والجراج (إضافة 2026-12-26):
+  `save.customizationFor(carId)` بيرجع `CarCustomization`
+  جاهز، و`lastRaceConfig()` بيحطه في
+  `RaceConfig.playerCustomization` لوحده؛ سباقات المهنة/
+  اليومي تمرره اختياريًا لـ`Career.configFor`/
+  `DailyChallenge.configFor`. الرندر بيرسم الدهان والنيون
+  والسبويلر والملصقات والجنوط على عربية اللاعب بس من
+  `car.customization`، وللجراج اضبط
+  `GarageCarView.customization = save.customizationFor(carId)`
+  (بيكسب على `paintColor`). الإعادة بتحفظ التخصيص.
 - `recordBestLap(trackId, lapMs)` يسجل بس لو أسرع من المحفوظ،
   و`claimDailyReward(epochDay)` مكافأة يومية بسلسلة لحد ٧ أيام
   (null لو اتاخدت النهاردة). تسوية السباق: ui/ يضيف totalCoins

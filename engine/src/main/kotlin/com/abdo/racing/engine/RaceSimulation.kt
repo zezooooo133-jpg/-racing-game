@@ -1119,6 +1119,8 @@ class RaceSimulation(private val config: RaceConfig) : RaceEngine {
                     driftCombo = racer.driftCombo,
                     boostPadActive = raceTimeMs < racer.boostFlameUntilMs,
                     aiPersonality = racer.ai?.personality,
+                    customization = if (racer.isPlayer)
+                        config.playerCustomization.normalized() else null,
                     damage = racer.damage,
                     lateralSpeed = racer.body.lateralSpeed,
                     driftIntensity = (abs(racer.body.lateralSpeed) / 12f).coerceIn(0f, 1f),

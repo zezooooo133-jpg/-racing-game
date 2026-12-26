@@ -112,6 +112,7 @@ object Career {
         progress: CareerProgress,
         playerCar: CarSpec,
         seed: Long = 42L,
+        playerCustomization: CarCustomization = CarCustomization.DEFAULT,
     ): RaceConfig? {
         val round = championship.rounds.getOrNull(progress.nextRound) ?: return null
         val track = TrackCatalog.byId(round.trackId) ?: return null
@@ -125,6 +126,7 @@ object Career {
             laps = round.laps,
             aiSkill = round.aiSkill,
             seed = seed + progress.nextRound,
+            playerCustomization = playerCustomization,
         )
     }
 }

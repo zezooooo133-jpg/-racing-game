@@ -417,6 +417,10 @@ data class RaceConfig(
     /** Driving assists for the player (see [DrivingAssists]);
      *  default all-off keeps legacy behaviour exactly. */
     val assists: DrivingAssists = DrivingAssists.OFF,
+    /** Cosmetics fitted to the player's car (paint/wheels/spoiler/
+     *  decal/neon from the garage); render/ draws them on the player
+     *  car only. Default = stock look, exactly the pre-garage race. */
+    val playerCustomization: CarCustomization = CarCustomization.DEFAULT,
 ) {
     /** AI skill centre actually used (preset wins over [aiSkill]). */
     val effectiveAiSkill: Float get() = difficulty?.aiSkill ?: aiSkill
@@ -627,6 +631,10 @@ data class CarSnapshot(
      *  toward the car's left. The signal [bodyRoll] springs from;
      *  ui/ can scale tire squeal / haptics by |value|. */
     val lateralAccel: Float = 0f,
+    /** Garage cosmetics fitted to this car (player only; null for AI,
+     *  which keeps its stock tint). Render/ draws paint/neon/spoiler/
+     *  decal/wheel rims from it; physics never reads it. */
+    val customization: CarCustomization? = null,
 ) {
     /** True while the car has hit nothing and stayed on the road. */
     val cleanRace: Boolean get() = collisionCount == 0 && offTrackTimeMs == 0L

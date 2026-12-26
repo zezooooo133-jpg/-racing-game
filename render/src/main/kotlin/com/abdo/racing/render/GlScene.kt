@@ -204,6 +204,7 @@ internal class GlScene(private val context: Context) {
     class GarageState(
         val assetPath: String?, val paintColor: Int,
         val rotation01: Float, val spec: CarSpec,
+        val customization: CarCustomization? = null,
     )
 
     private fun drawGarage(g: GarageState, gs: GraphicsSettings, dt: Float) {
@@ -228,7 +229,10 @@ internal class GlScene(private val context: Context) {
         if (gm != null) {
             val scale = g.spec.lengthMeters / gm.model.length
             val m = modelMatrix(gm.model, 0f, 0.02f, 0f, 0f, scale)
-            val tint = paintTint(g.paintColor)
+            // Fitted garage cosmetics win over the legacy paintColor,
+            // so the preview shows exactly what the player equipped.
+            val tint = paintTint(g.customization?.paintArgb?.toInt()
+                ?: g.paintColor)
             for (mesh in gm.meshes)
                 drawMesh(mesh, m, env, tint[0], tint[1], tint[2])
             // Floor reflection: mirrored, faded (cubemap-tier only)
@@ -244,6 +248,13 @@ internal class GlScene(private val context: Context) {
                     drawMesh(mesh, rm, env, tint[0], tint[1], tint[2], 0.22f)
                 GLES20.glCullFace(GLES20.GL_BACK)
                 GLES20.glDisable(GLES20.GL_BLEND)
+            }
+            g.customization?.let { custom ->
+                // Model yaw 0 in the garage equals this race heading
+                // (race yaw = pi/2 + heading + model offset).
+                val heading = -AssetCatalog.carYawOffset(path) -
+                    PI.toFloat() / 2f
+                drawCustomization(0f, 0f, heading, g.spec, custom, env, 1f)
             }
         }
     }
@@ -548,14 +559,27 @@ internal class GlScene(private val context: Context) {
         val pitch = if (car.bodyPitch != 0f) car.bodyPitch else if (car.brakeLight01 > 0.4f) 0.018f else 0f
         val m = modelMatrix(gm.model, car.position.x, 0.02f, -car.position.y,
             yaw, scale, roll, pitch)
-        val tint = if (car.isPlayer) floatArrayOf(1f, 1f, 1f)
-            else AI_TINTS[abs(car.id) % AI_TINTS.size]
+        val fitted = car.customization
+        val tint = when {
+            fitted != null -> paintTint(fitted.paintArgb.toInt())
+            car.isPlayer -> floatArrayOf(1f, 1f, 1f)
+            else -> AI_TINTS[abs(car.id) % AI_TINTS.size]
+        }
         // Blob shadow under every car (grounds it even without shadow map)
         if (env.gs.shadows) drawBlobShadow(car, env, spec)
         // Headlight beams light the road ahead at night/sunset; drawn
         // before the body so the car occludes the near end naturally.
         drawHeadlightBeams(car, env, snap, spec)
         for (mesh in gm.meshes) drawMesh(mesh, m, env, tint[0], tint[1], tint[2])
+        car.customization?.let { custom ->
+            val nightF = when (snap.timeOfDay) {
+                TimeOfDay.NIGHT -> 1f
+                TimeOfDay.SUNSET -> 0.7f
+                TimeOfDay.DAY -> 0.35f
+            }
+            drawCustomization(car.position.x, -car.position.y,
+                car.heading, spec, custom, env, nightF)
+        }
         if (car.nitroActive || car.boostPadActive)
             drawExhaustFlames(car, env, spec)
         // Brake / reverse / nitro glow sprites at the rear
@@ -606,6 +630,153 @@ internal class GlScene(private val context: Context) {
             GLES20.glDepthMask(true)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
+    }
+
+
+    /**
+     * Garage cosmetics on the player car, in world space from the
+     * car's heading (fwd/side vectors like the headlight beams), so
+     * every GLB model wears them the same way: neon underglow pool,
+     * GT/carbon rear wing on struts with endplates, racing stripes
+     * or side flames, and rim discs for sport/chrome wheels. A
+     * handful of emissive quads — no extra lights or shadow casters,
+     * sized for Mali-G57. Stock options draw nothing.
+     */
+    private fun drawCustomization(
+        cx: Float, cz: Float, heading: Float, spec: CarSpec,
+        custom: CarCustomization, env: Env, nightF: Float,
+    ) {
+        val fwdX = cos(heading); val fwdZ = -sin(heading)
+        val sideX = -sin(heading); val sideZ = -cos(heading)
+        val len = spec.lengthMeters; val wid = spec.widthMeters
+        fun px(along: Float, side: Float) = cx + fwdX * along + sideX * side
+        fun pz(along: Float, side: Float) = cz + fwdZ * along + sideZ * side
+        val b = MeshBuilder()
+        fun quadBoth(
+            a: FloatArray, c: FloatArray, d: FloatArray, e: FloatArray,
+            r: Float, g: Float, bl: Float, al: Float,
+        ) {
+            b.quad(a[0], a[1], a[2], c[0], c[1], c[2],
+                d[0], d[1], d[2], e[0], e[1], e[2], r, g, bl, al)
+            b.quad(e[0], e[1], e[2], d[0], d[1], d[2],
+                c[0], c[1], c[2], a[0], a[1], a[2], r, g, bl, al)
+        }
+        // Box in car space: along/side/height centre + sizes.
+        fun box(
+            along: Float, side: Float, h: Float,
+            dAlong: Float, dSide: Float, dH: Float,
+            r: Float, g: Float, bl: Float, al: Float = 1f,
+        ) {
+            val a0 = along - dAlong / 2; val a1 = along + dAlong / 2
+            val s0 = side - dSide / 2; val s1 = side + dSide / 2
+            val h0 = h - dH / 2; val h1 = h + dH / 2
+            fun p(a: Float, s: Float, hh: Float) =
+                floatArrayOf(px(a, s), hh, pz(a, s))
+            quadBoth(p(a0, s0, h1), p(a1, s0, h1), p(a1, s1, h1),
+                p(a0, s1, h1), r, g, bl, al) // top
+            quadBoth(p(a0, s0, h0), p(a1, s0, h0), p(a1, s0, h1),
+                p(a0, s0, h1), r, g, bl, al) // left
+            quadBoth(p(a0, s1, h0), p(a1, s1, h0), p(a1, s1, h1),
+                p(a0, s1, h1), r, g, bl, al) // right
+            quadBoth(p(a1, s0, h0), p(a1, s1, h0), p(a1, s1, h1),
+                p(a1, s0, h1), r, g, bl, al) // front
+            quadBoth(p(a0, s0, h0), p(a0, s1, h0), p(a0, s1, h1),
+                p(a0, s0, h1), r, g, bl, al) // rear
+        }
+        // Neon underglow: soft ellipse pool under the car.
+        if (custom.neonArgb != 0L) {
+            val argb = custom.neonArgb
+            val r = ((argb shr 16) and 0xFF) / 255f
+            val g = ((argb shr 8) and 0xFF) / 255f
+            val bl = (argb and 0xFF) / 255f
+            val seg = 24
+            for (i in 0 until seg) {
+                val t0 = i / seg.toFloat() * PI.toFloat() * 2
+                val t1 = (i + 1) / seg.toFloat() * PI.toFloat() * 2
+                fun rim(t: Float) = floatArrayOf(
+                    px(cos(t) * len * 0.62f, sin(t) * wid * 0.85f), 0.035f,
+                    pz(cos(t) * len * 0.62f, sin(t) * wid * 0.85f))
+                val p0 = rim(t0); val p1 = rim(t1)
+                val al = 0.30f * nightF + 0.08f
+                b.tri(cx, 0.035f, cz, p0[0], p0[1], p0[2],
+                    p1[0], p1[1], p1[2], r, g, bl, al)
+                b.tri(cx, 0.035f, cz, p1[0], p1[1], p1[2],
+                    p0[0], p0[1], p0[2], r, g, bl, al)
+            }
+        }
+        // Rear wing: GT modest, carbon wider/higher/darker.
+        when (custom.spoilerId) {
+            "spoiler_gt", "spoiler_carbon" -> {
+                val carbon = custom.spoilerId == "spoiler_carbon"
+                val wingW = wid * if (carbon) 1.02f else 0.88f
+                val wingH = if (carbon) 1.14f else 1.0f
+                val shade = if (carbon) 0.08f else 0.16f
+                val rear = -len * 0.46f
+                box(rear, 0f, wingH, 0.34f, wingW, 0.05f,
+                    shade, shade, shade + 0.03f)
+                for (s in floatArrayOf(-1f, 1f)) {
+                    box(rear, s * wingW * 0.5f, wingH - 0.06f,
+                        0.42f, 0.04f, 0.24f, shade, shade, shade + 0.03f)
+                    box(rear + 0.05f, s * wid * 0.28f, wingH * 0.72f,
+                        0.07f, 0.07f, wingH * 0.55f,
+                        shade, shade, shade + 0.03f)
+                }
+            }
+        }
+        // Decals: twin top stripes, or flames low on both flanks.
+        when (custom.decalId) {
+            "decal_stripes" -> for (s in floatArrayOf(-1f, 1f))
+                box(0f, s * wid * 0.14f, 0.99f, len * 0.92f, wid * 0.13f,
+                    0.03f, 0.92f, 0.92f, 0.95f)
+            "decal_flames" -> for (s in floatArrayOf(-1f, 1f)) {
+                val side = s * (wid * 0.5f + 0.02f)
+                fun p(a: Float, h: Float) =
+                    floatArrayOf(px(a, side), h, pz(a, side))
+                // Three tapering tongues, red under orange under yellow.
+                val layers = arrayOf(
+                    floatArrayOf(0.85f, 0.16f, 0.05f, 1.0f),
+                    floatArrayOf(0.98f, 0.48f, 0.08f, 0.72f),
+                    floatArrayOf(1f, 0.82f, 0.20f, 0.45f),
+                )
+                for ((li, layer) in layers.withIndex()) {
+                    val reach = len * 0.42f * layer[3]
+                    val baseH = 0.30f + li * 0.07f
+                    quadBoth(p(len * 0.38f, baseH), p(len * 0.38f, baseH + 0.34f),
+                        p(len * 0.38f - reach, baseH + 0.17f),
+                        p(len * 0.38f - reach * 0.55f, baseH + 0.02f),
+                        layer[0], layer[1], layer[2], 0.95f)
+                }
+            }
+        }
+        // Wheel rims: sport = dark gold, chrome = bright silver discs
+        // just outboard of each wheel (stock draws nothing).
+        val rim = when (custom.wheelsId) {
+            "wheels_sport" -> floatArrayOf(0.72f, 0.55f, 0.22f)
+            "wheels_chrome" -> floatArrayOf(0.92f, 0.95f, 1f)
+            else -> null
+        }
+        if (rim != null) {
+            for (a in floatArrayOf(len * 0.32f, -len * 0.32f))
+                for (s in floatArrayOf(-1f, 1f)) {
+                    val side = s * (wid * 0.5f + 0.015f)
+                    fun p(along: Float, h: Float) =
+                        floatArrayOf(px(along, side), h, pz(along, side))
+                    val rad = 0.30f; val hubH = 0.34f
+                    val seg = 10
+                    for (i in 0 until seg) {
+                        val t0 = i / seg.toFloat() * PI.toFloat() * 2
+                        val t1 = (i + 1) / seg.toFloat() * PI.toFloat() * 2
+                        val p0 = p(a + cos(t0) * rad, hubH + sin(t0) * rad)
+                        val p1 = p(a + cos(t1) * rad, hubH + sin(t1) * rad)
+                        val c = p(a, hubH)
+                        b.tri(c[0], c[1], c[2], p0[0], p0[1], p0[2],
+                            p1[0], p1[1], p1[2], rim[0], rim[1], rim[2], 1f)
+                        b.tri(c[0], c[1], c[2], p1[0], p1[1], p1[2],
+                            p0[0], p0[1], p0[2], rim[0], rim[1], rim[2], 1f)
+                    }
+                }
+        }
+        if (b.idx.isNotEmpty()) drawDynamic(b, 0f, 0f, 0f, 0f, env, 0.55f)
     }
 
     /**

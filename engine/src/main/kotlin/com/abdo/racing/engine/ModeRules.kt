@@ -29,6 +29,7 @@ object DailyChallenge {
         playerCar: CarSpec = CarCatalog.STARTER,
         opponentCount: Int = 5,
         laps: Int = 3,
+        playerCustomization: CarCustomization = CarCustomization.DEFAULT,
     ): RaceConfig = RaceConfig(
         mode = RaceMode.DAILY_CHALLENGE,
         track = track,
@@ -36,6 +37,7 @@ object DailyChallenge {
         opponentCount = opponentCount,
         laps = laps,
         seed = seedFor(year, month, day),
+        playerCustomization = playerCustomization,
     )
 }
 

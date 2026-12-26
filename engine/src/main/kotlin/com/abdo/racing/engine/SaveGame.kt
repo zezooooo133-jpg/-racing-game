@@ -52,6 +52,51 @@ object CustomCatalog {
         ALL.first { it.slot == slot && it.priceCoins == 0 }
 }
 
+/**
+ * The cosmetics actually fitted to one car, ready for render/: one
+ * catalog id per slot. This is what [RaceConfig.playerCustomization]
+ * carries into a race and what GarageCarView previews, so a bought
+ * paint/neon/spoiler/decal/wheel option is visible where the player
+ * paid for it instead of only existing in the save file. Unknown or
+ * wrong-slot ids fall back to the free default via [normalized], so
+ * ui/ can hand over raw ids safely.
+ */
+data class CarCustomization(
+    val paintId: String = "paint_red",
+    val wheelsId: String = "wheels_stock",
+    val spoilerId: String = "spoiler_none",
+    val decalId: String = "decal_none",
+    val neonId: String = "neon_off",
+) {
+    fun option(slot: CustomSlot): CustomOption {
+        val id = when (slot) {
+            CustomSlot.PAINT -> paintId
+            CustomSlot.WHEELS -> wheelsId
+            CustomSlot.SPOILER -> spoilerId
+            CustomSlot.DECAL -> decalId
+            CustomSlot.NEON -> neonId
+        }
+        return CustomCatalog.byId(id)?.takeIf { it.slot == slot }
+            ?: CustomCatalog.defaultFor(slot)
+    }
+
+    /** ARGB body paint render/ tints the model with. */
+    val paintArgb: Long get() = option(CustomSlot.PAINT).argb
+
+    /** ARGB underglow colour; 0 = neon off. */
+    val neonArgb: Long get() = option(CustomSlot.NEON).argb
+
+    fun normalized(): CarCustomization = CarCustomization(
+        paintId = option(CustomSlot.PAINT).id,
+        wheelsId = option(CustomSlot.WHEELS).id,
+        spoilerId = option(CustomSlot.SPOILER).id,
+        decalId = option(CustomSlot.DECAL).id,
+        neonId = option(CustomSlot.NEON).id,
+    )
+
+    companion object { val DEFAULT = CarCustomization() }
+}
+
 /** Per-car garage state: upgrade levels + equipped cosmetics (option ids). */
 data class CarGarageState(
     val upgrades: Map<UpgradeType, Int> = emptyMap(),
@@ -59,6 +104,15 @@ data class CarGarageState(
 ) {
     fun equippedOption(slot: CustomSlot): CustomOption =
         equipped[slot]?.let { CustomCatalog.byId(it) } ?: CustomCatalog.defaultFor(slot)
+
+    /** Fitted cosmetics as one render-ready value (defaults filled in). */
+    fun customization(): CarCustomization = CarCustomization(
+        paintId = equippedOption(CustomSlot.PAINT).id,
+        wheelsId = equippedOption(CustomSlot.WHEELS).id,
+        spoilerId = equippedOption(CustomSlot.SPOILER).id,
+        decalId = equippedOption(CustomSlot.DECAL).id,
+        neonId = equippedOption(CustomSlot.NEON).id,
+    )
 }
 
 /**
@@ -153,8 +207,18 @@ data class SaveGame(
             laps = track.recommendedLaps,
             difficulty = s.difficulty,
             assists = s.assists,
+            playerCustomization = customizationFor(selectedCarId),
         )
     }
+
+    /**
+     * Cosmetics fitted to [carId] for the garage preview and the race
+     * config; a car the player does not own shows stock defaults.
+     */
+    fun customizationFor(carId: String): CarCustomization =
+        if (carId in ownedCarIds)
+            (garage[carId] ?: CarGarageState()).customization()
+        else CarCustomization.DEFAULT
 
     /** Spec the race actually simulates for [carId] (base + its upgrades). */
     fun effectiveSpec(carId: String): CarSpec? {

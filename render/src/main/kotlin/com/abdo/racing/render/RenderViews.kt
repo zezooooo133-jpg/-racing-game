@@ -265,6 +265,10 @@ class GarageCarView @JvmOverloads constructor(
     var rotation01: Float = 0f
     /** GLB asset path (see AssetCatalog); null = catalog model for carSpec. */
     var assetPath: String? = null
+    /** Fitted garage cosmetics (save.customizationFor(carId)); when set
+     *  it wins over [paintColor] and the preview shows neon/spoiler/
+     *  decal/wheel rims exactly as equipped. Null = legacy paint only. */
+    var customization: CarCustomization? = null
 
     private val scene = GlScene(context)
     private val glView: GLSurfaceView
@@ -281,7 +285,8 @@ class GarageCarView @JvmOverloads constructor(
                     scene.onSurfaceChanged(w, h)
                 override fun onDrawFrame(gl: GL10?) = scene.draw(
                     null, graphicsSettings,
-                    GlScene.GarageState(assetPath, paintColor, rotation01, carSpec))
+                    GlScene.GarageState(assetPath, paintColor, rotation01,
+                        carSpec, customization))
             })
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
