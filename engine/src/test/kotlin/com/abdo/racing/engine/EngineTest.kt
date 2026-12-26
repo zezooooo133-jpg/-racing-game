@@ -2858,4 +2858,52 @@ class EngineTest {
         synth.render(buf)
         assertTrue(rms(buf) > 0.05, "countdown beep audible")
     }
+
+    @Test
+    fun `haptics still on smooth asphalt and rumble off track drift and nitro`() {
+        val cues = RaceHapticCues()
+        cues.update(audioSnap(0.6f)) // 40 m/s, on road, straight
+        assertEquals(0f, cues.continuous(), "cruising asphalt is still")
+        val base = audioSnap(0.6f)
+        cues.update(base.copy(cars = listOf(base.player.copy(offTrack = true))))
+        val offRoad = cues.continuous()
+        assertTrue(offRoad > 0.5f, "off-track rumbles hard, was $offRoad")
+        cues.update(audioSnap(0.6f, drift = 1f))
+        assertTrue(cues.continuous() in 0.3f..0.9f, "drift judders")
+        cues.update(audioSnap(0.6f, nitro = true))
+        assertTrue(cues.continuous() > 0.3f, "nitro surges")
+        cues.update(base.copy(paused = true,
+            cars = listOf(base.player.copy(offTrack = true))))
+        assertEquals(0f, cues.continuous(), "paused is still")
+        cues.enabled = false
+        cues.update(base.copy(cars = listOf(base.player.copy(offTrack = true))))
+        assertEquals(0f, cues.continuous(), "disabled is still")
+    }
+
+    @Test
+    fun `haptic pulses are player only scaled by impact and merged`() {
+        val cues = RaceHapticCues()
+        val snap = audioSnap(0f)
+        cues.update(snap)
+        val pid = snap.player.id
+        assertTrue(cues.onEvents(listOf(
+            RaceEvent.Collision(pid + 7, 25f, true))).isEmpty(),
+            "AI crash does not shake the player")
+        val scrape = cues.onEvents(listOf(RaceEvent.Collision(pid, 3f, true))).single()
+        val wall = cues.onEvents(listOf(RaceEvent.Collision(pid, 25f, true))).single()
+        assertTrue(wall.amplitude01 > scrape.amplitude01 &&
+            wall.durationMs > scrape.durationMs, "harder hit, harder thump")
+        assertTrue(wall.amplitude01 <= 1f && scrape.amplitude01 >= 0.15f)
+        val merged = cues.onEvents(listOf(
+            RaceEvent.NitroPickup(pid), RaceEvent.BarrelExploded(pid, Vec2.ZERO)))
+        assertEquals(1, merged.size, "simultaneous events merge to one thump")
+        assertEquals(1f, merged.single().amplitude01, "barrel is the hardest")
+        assertTrue(cues.onEvents(listOf(RaceEvent.CountdownTick(2))).isNotEmpty())
+        assertTrue(cues.onEvents(listOf(RaceEvent.GreenLight)).single()
+            .amplitude01 > cues.onEvents(listOf(RaceEvent.CountdownTick(2)))
+            .single().amplitude01, "green hits harder than a tick")
+        cues.enabled = false
+        assertTrue(cues.onEvents(listOf(RaceEvent.GreenLight)).isEmpty(),
+            "disabled means no pulses")
+    }
 }
