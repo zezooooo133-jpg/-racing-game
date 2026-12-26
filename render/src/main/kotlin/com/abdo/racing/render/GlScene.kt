@@ -170,6 +170,7 @@ internal class GlScene(private val context: Context) {
         // Ground + track static geometry
         for (m in trackMeshes) drawMesh(m, IDENTITY, env, 1f, 1f, 1f)
         drawSkids(env)
+        drawWetReflections(snap, env)
         // Environment props within draw distance
         val maxPropDist = if (gs.quality == RenderQuality.LOW) 190f else 320f
         for (p in propPlacements) {
@@ -190,6 +191,7 @@ internal class GlScene(private val context: Context) {
         }
         drawParticles(env, snap, gs)
         if (rainy && gs.particles) drawRain(env, snap)
+        drawSpeedLines(snap, env, player, speed)
         if (snap.paused) {
             // Dim overlay quad in NDC via sky program trick: dark clear blend
             GLES20.glEnable(GLES20.GL_BLEND)
@@ -353,7 +355,10 @@ internal class GlScene(private val context: Context) {
         u3f("uSkyTop", env.palette.skyTop)
         u3f("uSkyBottom", env.palette.skyBottom)
         u1f("uFogDensity", 0.0016f + env.fogDensity * 0.010f)
-        u1f("uWetness", env.wetness)
+        // LOW keeps a hint of wet sheen in the shader but much lighter;
+        // the geometry reflection streaks thin out the same way.
+        u1f("uWetness", env.wetness *
+            if (env.gs.quality == RenderQuality.LOW) 0.45f else 1f)
         u1f("uNight", env.palette.night)
         u1f("uTime", env.raceTimeMs / 1000f)
         u4f("uBaseColor", mesh.baseColor[0] * tintR, mesh.baseColor[1] * tintG,
@@ -551,6 +556,8 @@ internal class GlScene(private val context: Context) {
         // before the body so the car occludes the near end naturally.
         drawHeadlightBeams(car, env, snap, spec)
         for (mesh in gm.meshes) drawMesh(mesh, m, env, tint[0], tint[1], tint[2])
+        if (car.nitroActive || car.boostPadActive)
+            drawExhaustFlames(car, env, spec)
         // Brake / reverse / nitro glow sprites at the rear
         val rearX = car.position.x - cos(car.heading) * spec.lengthMeters * 0.52f
         val rearZ = -car.position.y + sin(car.heading) * spec.lengthMeters * 0.52f
@@ -567,12 +574,14 @@ internal class GlScene(private val context: Context) {
         if (car.reverseLight) glows.addAll(listOf(
             rearX, 0.55f, rearZ, 1f, 1f, 1f, 0.8f, 18f))
         if (car.nitroActive || car.boostPadActive) {
-            val flame = if (car.boostPadActive) floatArrayOf(1f, 0.5f, 0.1f)
-                else floatArrayOf(0.2f, 0.75f, 1f)
+            // Small nozzle halo only — the layered flame cone drawn in
+            // drawExhaustFlames carries the effect now.
+            val flame = if (car.boostPadActive) floatArrayOf(1f, 0.55f, 0.15f)
+                else floatArrayOf(0.35f, 0.8f, 1f)
             glows.addAll(listOf(
-                rearX - cos(car.heading) * 0.5f, 0.38f,
-                rearZ + sin(car.heading) * 0.5f,
-                flame[0], flame[1], flame[2], 0.9f, 44f))
+                rearX - cos(car.heading) * 0.35f, 0.38f,
+                rearZ + sin(car.heading) * 0.35f,
+                flame[0], flame[1], flame[2], 0.55f, 26f))
         }
         if (snap.timeOfDay != TimeOfDay.DAY) {
             // Two headlamp glows at the front corners (dimmer at sunset).
@@ -662,6 +671,324 @@ internal class GlScene(private val context: Context) {
         GLES20.glEnable(GLES20.GL_CULL_FACE)
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    /**
+     * Wet-road reflection streaks: every bright source (lamp posts,
+     * brake/tail/head lamps, nitro flame, boost pads) smears a soft
+     * additive streak across the asphalt toward the camera — the way
+     * a soaked road actually reads at night, for a few dozen triangles
+     * total. Strength scales with wetness and vanishes when dry; the
+     * road shader adds the matching sky sheen. LOW drops the lamp and
+     * pad streaks, shortens the car ones and dims everything.
+     */
+    private fun drawWetReflections(snap: RaceSnapshot, env: Env) {
+        if (env.wetness < 0.08f) return
+        val low = env.gs.quality == RenderQuality.LOW
+        val w01 = ((env.wetness - 0.08f) / 0.92f).coerceIn(0f, 1f).pow(1.25f)
+        val nightF = when (snap.timeOfDay) {
+            TimeOfDay.NIGHT -> 1f
+            TimeOfDay.SUNSET -> 0.65f
+            TimeOfDay.DAY -> 0.35f
+        }
+        val dim = if (low) 0.6f else 1f
+        val segments = if (low) 2 else 3
+        val time = env.raceTimeMs / 1000f
+        val verts = ArrayList<Float>(1536)
+        fun streak(
+            x: Float, z: Float, r: Float, g: Float, b: Float,
+            peak: Float, len: Float, wid: Float,
+        ) {
+            if (peak < 0.004f) return
+            var dx = env.eyeX - x; var dz = env.eyeZ - z
+            val dist = hypot(dx, dz)
+            if (dist < 2.5f) return
+            dx /= dist; dz /= dist
+            val px = -dz; val pz = dx
+            val rows = ArrayList<FloatArray>(segments + 1)
+            for (i in 0..segments) {
+                val t = i / segments.toFloat()
+                val along = 0.3f + t * len
+                val cx = x + dx * along; val cz = z + dz * along
+                val halfW = wid * (0.35f + 0.65f * t)
+                val a = peak * (1f - t).pow(1.5f)
+                rows.add(floatArrayOf(
+                    cx - px * halfW, cz - pz * halfW, 0f,
+                    cx, cz, a,
+                    cx + px * halfW, cz + pz * halfW, 0f))
+            }
+            fun v(row: FloatArray, k: Int) {
+                verts.addAll(listOf(row[k * 3], 0.055f, row[k * 3 + 1],
+                    r, g, b, row[k * 3 + 2], 1f))
+            }
+            for (i in 0 until segments) {
+                val r0 = rows[i]; val r1 = rows[i + 1]
+                v(r0, 0); v(r0, 1); v(r1, 0)
+                v(r0, 1); v(r1, 1); v(r1, 0)
+                v(r0, 1); v(r0, 2); v(r1, 1)
+                v(r0, 2); v(r1, 2); v(r1, 1)
+            }
+        }
+        // Lamp posts: warm smears with a faint water shimmer.
+        if (!low && snap.timeOfDay != TimeOfDay.DAY) {
+            for ((idx, lamp) in lampPositions.withIndex()) {
+                val dx = lamp[0] - env.eyeX; val dz = lamp[2] - env.eyeZ
+                val d2 = dx * dx + dz * dz
+                if (d2 > 95f * 95f) continue
+                val fade = 1f - sqrt(d2) / 95f
+                val shimmer = 0.85f + 0.15f * sin(time * 7f + idx * 2.39f)
+                streak(lamp[0], lamp[2], 1f, 0.72f, 0.38f,
+                    0.34f * w01 * nightF * fade * shimmer, 13f, 0.55f)
+            }
+        }
+        // Cars: brake/tail red behind, headlamp warm ahead, flame colour
+        // while boosting. The streak runs toward the camera, so the
+        // player's own brake light pools on the road in chase view.
+        val carRange = if (low) 70f else 130f
+        for (car in snap.cars) {
+            val dx = car.position.x - env.eyeX
+            val dz = -car.position.y - env.eyeZ
+            val d2 = dx * dx + dz * dz
+            if (d2 > carRange * carRange) continue
+            val fade = (1f - sqrt(d2) / carRange).coerceIn(0.15f, 1f)
+            val spec = CarCatalog.byId(car.specId) ?: CarCatalog.STARTER
+            val rearX = car.position.x - cos(car.heading) * spec.lengthMeters * 0.52f
+            val rearZ = -car.position.y + sin(car.heading) * spec.lengthMeters * 0.52f
+            val tail = if (snap.timeOfDay == TimeOfDay.DAY) 0f else 0.12f
+            val brake = tail + car.brakeLight01 * 0.38f
+            streak(rearX, rearZ, 1f, 0.14f, 0.08f,
+                brake * w01 * dim * fade, 6f + car.brakeLight01 * 6f, 0.85f)
+            if (snap.timeOfDay != TimeOfDay.DAY) {
+                val fx = car.position.x + cos(car.heading) * spec.lengthMeters * 0.55f
+                val fz = -car.position.y - sin(car.heading) * spec.lengthMeters * 0.55f
+                streak(fx, fz, 1f, 0.88f, 0.62f,
+                    0.26f * w01 * nightF * dim * fade, 10f, 1.05f)
+            }
+            if (car.nitroActive || car.boostPadActive) {
+                if (car.boostPadActive)
+                    streak(rearX, rearZ, 1f, 0.5f, 0.12f,
+                        0.42f * w01 * dim * fade, 9f, 0.75f)
+                else
+                    streak(rearX, rearZ, 0.25f, 0.7f, 1f,
+                        0.42f * w01 * dim * fade, 9f, 0.75f)
+            }
+        }
+        // Boost pads / nitro pickups glow on the wet surface too.
+        if (!low) for (el in snap.trackElements) {
+            if (!el.active) continue
+            val dx = el.position.x - env.eyeX
+            val dz = -el.position.y - env.eyeZ
+            if (dx * dx + dz * dz > 90f * 90f) continue
+            val fade = 1f - hypot(dx, dz) / 90f
+            streak(el.position.x, -el.position.y, 0.15f, 0.8f, 0.95f,
+                0.28f * w01 * (0.45f + 0.55f * nightF) * fade, 8f, 1.4f)
+        }
+        if (verts.isEmpty()) return
+        GLES20.glUseProgram(pointProgram)
+        val loc = GLES20.glGetUniformLocation(pointProgram, "uMvp")
+        GLES20.glUniformMatrix4fv(loc, 1, false, env.vp, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        drawPointBuffer(verts.toFloatArray(), GLES20.GL_TRIANGLES,
+            soft = false, rawAlpha = true)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    /**
+     * Nitro / boost-pad exhaust flames: two crossed, tapered ribbons
+     * per exhaust (vertical + horizontal, so it reads from chase and
+     * side angles), each with a wide outer layer and a bright core,
+     * colour-graded white-hot at the nozzle to transparent at the tip
+     * and pulsing in length/width. Nitro burns blue-cyan, a boost pad
+     * burns orange and longer. Additive, a few dozen triangles per
+     * car; LOW keeps one plane and the core layer only.
+     */
+    private fun drawExhaustFlames(car: CarSnapshot, env: Env, spec: CarSpec) {
+        val low = env.gs.quality == RenderQuality.LOW
+        val boost = car.boostPadActive
+        val time = env.raceTimeMs / 1000f
+        val pulse = 1f + 0.16f * sin(time * 38f + car.id * 1.7f) +
+            0.08f * sin(time * 61f + car.id * 0.9f)
+        val widthPulse = 1f + 0.12f * sin(time * 47f + car.id * 2.3f)
+        val speedStretch = 1f + (abs(car.forwardSpeed) / 70f).coerceIn(0f, 1f) * 0.45f
+        val len = (if (boost) 2.3f else 1.65f) * pulse * speedStretch
+        // core colour at nozzle -> tip colour (alpha fades separately)
+        val core = if (boost) floatArrayOf(1f, 0.95f, 0.80f)
+            else floatArrayOf(0.85f, 0.97f, 1f)
+        val mid = if (boost) floatArrayOf(1f, 0.55f, 0.12f)
+            else floatArrayOf(0.25f, 0.75f, 1f)
+        val tip = if (boost) floatArrayOf(1f, 0.25f, 0.05f)
+            else floatArrayOf(0.10f, 0.30f, 1f)
+        val fwdX = cos(car.heading); val fwdZ = -sin(car.heading)
+        val sideX = -sin(car.heading); val sideZ = -cos(car.heading)
+        val rearX = car.position.x - fwdX * spec.lengthMeters * 0.52f
+        val rearZ = -car.position.y - fwdZ * spec.lengthMeters * 0.52f
+        val segments = if (low) 3 else 4
+        val verts = ArrayList<Float>(segments * 12 * 8 * 4)
+        // layer: 0 = outer (wide, dimmer), 1 = core (narrow, bright)
+        val layers = if (low) intArrayOf(1) else intArrayOf(0, 1)
+        val planes = if (low) intArrayOf(0) else intArrayOf(0, 1)
+        for (side in floatArrayOf(-0.45f, 0.45f)) {
+            val baseX = rearX + sideX * side - fwdX * 0.08f
+            val baseZ = rearZ + sideZ * side - fwdZ * 0.08f
+            for (layer in layers) {
+                val layerW = (if (layer == 0) 0.30f else 0.17f) * widthPulse
+                val layerA = if (layer == 0) 0.38f else 0.85f
+                for (plane in planes) {
+                    val rows = ArrayList<FloatArray>(segments + 1)
+                    for (i in 0..segments) {
+                        val t = i / segments.toFloat()
+                        val cx = baseX - fwdX * len * t
+                        val cz = baseZ - fwdZ * len * t
+                        val halfW = layerW *
+                            sin(PI.toFloat() * (0.15f + 0.85f * t)).pow(0.7f)
+                        val col = if (t < 0.45f) {
+                            val k = t / 0.45f
+                            floatArrayOf(
+                                core[0] + (mid[0] - core[0]) * k,
+                                core[1] + (mid[1] - core[1]) * k,
+                                core[2] + (mid[2] - core[2]) * k)
+                        } else {
+                            val k = (t - 0.45f) / 0.55f
+                            floatArrayOf(
+                                mid[0] + (tip[0] - mid[0]) * k,
+                                mid[1] + (tip[1] - mid[1]) * k,
+                                mid[2] + (tip[2] - mid[2]) * k)
+                        }
+                        val a = layerA * (1f - t).pow(1.25f) *
+                            (0.55f + 0.45f * min(t * 5f, 1f))
+                        // row: 3 verts (edge, centre, edge) x,y,z,a + colour
+                        val row = FloatArray(3 * 4 + 3)
+                        for (k in -1..1) {
+                            val o = (k + 1) * 4
+                            if (plane == 0) { // vertical ribbon
+                                row[o] = cx; row[o + 1] = 0.38f + k * halfW
+                                row[o + 2] = cz
+                            } else {          // horizontal ribbon
+                                row[o] = cx + sideX * k * halfW
+                                row[o + 1] = 0.38f
+                                row[o + 2] = cz + sideZ * k * halfW
+                            }
+                            row[o + 3] = if (k == 0) a else 0f
+                        }
+                        row[12] = col[0]; row[13] = col[1]; row[14] = col[2]
+                        rows.add(row)
+                    }
+                    fun v(row: FloatArray, k: Int) {
+                        val o = k * 4
+                        verts.addAll(listOf(row[o], row[o + 1], row[o + 2],
+                            row[12], row[13], row[14], row[o + 3], 1f))
+                    }
+                    for (i in 0 until segments) {
+                        val r0 = rows[i]; val r1 = rows[i + 1]
+                        v(r0, 0); v(r0, 1); v(r1, 0)
+                        v(r0, 1); v(r1, 1); v(r1, 0)
+                        v(r0, 1); v(r0, 2); v(r1, 1)
+                        v(r0, 2); v(r1, 2); v(r1, 1)
+                    }
+                }
+            }
+        }
+        GLES20.glUseProgram(pointProgram)
+        val loc = GLES20.glGetUniformLocation(pointProgram, "uMvp")
+        GLES20.glUniformMatrix4fv(loc, 1, false, env.vp, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        drawPointBuffer(verts.toFloatArray(), GLES20.GL_TRIANGLES,
+            soft = false, rawAlpha = true)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    /**
+     * Speed feel without post-processing: faint wind streaks rush
+     * outward near the screen edges plus a soft edge vignette, both
+     * in NDC with the point program. Fades in only at real speed
+     * (~130 km/h+) or under nitro/boost, never covers the centre or
+     * the HUD area for long; LOW halves the streak count and alpha.
+     */
+    private fun drawSpeedLines(
+        snap: RaceSnapshot, env: Env, player: CarSnapshot?, speed: Float,
+    ) {
+        if (player == null || snap.paused ||
+            snap.phase != RacePhase.RACING) return
+        var inten = ((speed - 36f) / 32f).coerceIn(0f, 1f)
+        inten = inten * inten * (3f - 2f * inten)
+        if (player.nitroActive || player.boostPadActive)
+            inten = (inten + 0.35f).coerceIn(0f, 1f)
+        if (inten < 0.03f) return
+        val low = env.gs.quality == RenderQuality.LOW
+        val time = env.raceTimeMs / 1000f
+        GLES20.glUseProgram(pointProgram)
+        val loc = GLES20.glGetUniformLocation(pointProgram, "uMvp")
+        GLES20.glUniformMatrix4fv(loc, 1, false, IDENTITY, 0)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        // Edge vignette: four gradient strips, normal blending.
+        val va = (if (low) 0.12f else 0.20f) * inten
+        val vig = ArrayList<Float>(4 * 6 * 8)
+        fun strip(
+            x0: Float, y0: Float, x1: Float, y1: Float,
+            x2: Float, y2: Float, x3: Float, y3: Float,
+        ) {
+            // (x0,y0)-(x1,y1) outer edge alpha va, (x2,y2)-(x3,y3) inner 0
+            val pts = arrayOf(
+                floatArrayOf(x0, y0, va), floatArrayOf(x1, y1, va),
+                floatArrayOf(x2, y2, 0f), floatArrayOf(x1, y1, va),
+                floatArrayOf(x3, y3, 0f), floatArrayOf(x2, y2, 0f))
+            for (p in pts) vig.addAll(listOf(p[0], p[1], 0f,
+                0.01f, 0.02f, 0.05f, p[2], 1f))
+        }
+        strip(-1f, -1f, -1f, 1f, -0.76f, -1f, -0.76f, 1f)
+        strip(1f, 1f, 1f, -1f, 0.76f, 1f, 0.76f, -1f)
+        strip(-1f, 1f, 1f, 1f, -1f, 0.72f, 1f, 0.72f)
+        strip(1f, -1f, -1f, -1f, 1f, -0.72f, -1f, -0.72f)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        drawPointBuffer(vig.toFloatArray(), GLES20.GL_TRIANGLES,
+            soft = false, rawAlpha = true)
+        // Wind streaks rushing outward, additive.
+        val count = if (low) 12 else 26
+        val peakA = (if (low) 0.16f else 0.28f) * inten
+        val verts = ArrayList<Float>(count * 6 * 8)
+        for (i in 0 until count) {
+            val ang = i / count.toFloat() * PI.toFloat() * 2f +
+                hash01(i * 17 + 3) * 0.35f
+            val rate = (0.55f + 0.85f * inten) * (0.8f + 0.4f * hash01(i * 13 + 5))
+            val phase = (hash01(i * 29 + 7) + time * rate) % 1f
+            val r0 = 0.72f + phase * 0.70f
+            val r1 = r0 + 0.10f + 0.24f * phase * inten
+            val a = peakA * sin(PI.toFloat() * phase)
+            if (a < 0.004f) continue
+            val dx = cos(ang); val dy = sin(ang) * 1.12f
+            val px = -sin(ang) * 0.004f; val py = cos(ang) * 0.004f
+            val pts = arrayOf(
+                floatArrayOf(dx * r0 - px, dy * r0 - py, 0f),
+                floatArrayOf(dx * r0 + px, dy * r0 + py, 0f),
+                floatArrayOf(dx * r1 - px, dy * r1 - py, a),
+                floatArrayOf(dx * r0 + px, dy * r0 + py, 0f),
+                floatArrayOf(dx * r1 + px, dy * r1 + py, a),
+                floatArrayOf(dx * r1 - px, dy * r1 - py, a))
+            for (p in pts) verts.addAll(listOf(p[0], p[1], 0f,
+                0.85f, 0.92f, 1f, p[2], 1f))
+        }
+        if (verts.isNotEmpty()) {
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+            drawPointBuffer(verts.toFloatArray(), GLES20.GL_TRIANGLES,
+                soft = false, rawAlpha = true)
+        }
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
     }
 
     private var blobMesh: GpuMesh? = null
@@ -773,6 +1100,22 @@ internal class GlScene(private val context: Context) {
                         rearX, 0.35f, rearZ,
                         -car.velocity.x * 0.15f, 1.4f, car.velocity.y * 0.15f,
                         0f, 0.8f, 0.62f, 0.5f, 0.34f, 0.4f, 34f, 0.4f))
+                }
+                if ((car.nitroActive || car.boostPadActive) &&
+                    particles.size < 850 &&
+                    ((snap.raceTimeMs / 16 + car.id) % 2L == 0L)) {
+                    // Flame trail shedding off the exhausts (blue nitro,
+                    // orange boost pad), blown backward past the car.
+                    val boost = car.boostPadActive
+                    val sp = 7f + abs(car.forwardSpeed) * 0.35f
+                    particles.add(Particle(
+                        rearX, 0.38f, rearZ,
+                        -cos(car.heading) * sp, 0.6f, sin(car.heading) * sp,
+                        0f, 0.38f,
+                        if (boost) 1f else 0.3f,
+                        if (boost) 0.5f else 0.75f,
+                        if (boost) 0.12f else 1f,
+                        0.55f, 20f, 1.2f))
                 }
                 if (car.damage > 0.55f && particles.size < 850) {
                     particles.add(Particle(
@@ -1561,6 +1904,8 @@ internal class GlScene(private val context: Context) {
                 vec3 V = normalize(uEye - vWorld);
                 float rough = uRoughness;
                 float metal = max(uMetallic, 0.0);
+                float wetRoad = 0.0;
+                float roadStreak = 1.0;
                 // Procedural road markings (uMetallic == -1)
                 if (uMetallic < -0.5 && uMetallic > -1.5) {
                     float across = vUv.x;
@@ -1578,8 +1923,17 @@ internal class GlScene(private val context: Context) {
                     float lane = smoothstep(0.006, 0.002,
                         min(abs(across - 0.25), abs(across - 0.75)));
                     albedo = mix(albedo, vec3(0.85), lane * dash * 0.5);
-                    rough = mix(rough, 0.18, uWetness);
-                    albedo *= 1.0 - uWetness * 0.35;
+                    rough = mix(rough, 0.12, uWetness);
+                    albedo *= 1.0 - uWetness * 0.38;
+                    wetRoad = uWetness;
+                    // Anisotropic breakup: fine across the road, stretched
+                    // along it, so the wet sheen smears into streaks
+                    // instead of a flat mirror sheet.
+                    float sFine = hash(vec2(floor(across * 160.0),
+                        floor(along * 0.9)));
+                    float sWide = hash(vec2(floor(across * 48.0) + 31.0,
+                        floor(along * 0.35)));
+                    roadStreak = 0.40 + 0.60 * sFine * (0.55 + 0.45 * sWide);
                 }
                 // Procedural building windows (uMetallic == -2)
                 vec3 windowGlow = vec3(0.0);
@@ -1612,9 +1966,17 @@ internal class GlScene(private val context: Context) {
                 vec3 reflection = (skyRef * fres * mix(0.35, 1.0, metal) +
                     uSunColor * sunGlint) * uReflect *
                     (1.0 - rough * 0.75);
-                // Wet road mirror sheen
-                if (uMetallic < -0.5 && uMetallic > -1.5) {
-                    reflection += skyRef * uWetness * fres * 0.9;
+                // Wet road mirror sheen: strong at grazing angles (the
+                // far road mirrors the sky), a hint up close, broken
+                // into streaks; sun/moon glints smear the same way.
+                // Geometry streaks from lamps/cars layer on top.
+                if (wetRoad > 0.001) {
+                    float graze = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+                    reflection += skyRef * wetRoad *
+                        (0.16 + 0.90 * graze) * roadStreak;
+                    reflection += uSunColor *
+                        pow(max(dot(R, L), 0.0), 60.0) *
+                        wetRoad * roadStreak * 0.9;
                 }
                 vec3 color = diffuse + uSunColor * spec + reflection +
                     uEmissive + windowGlow;

@@ -1942,6 +1942,321 @@ class EngineTest {
             "yellow cleared green after the AI passed: $greenFlags")
     }
 
+    // ---- Racecraft: attack / defence / follow (AiDriver) ----
+
+    /** Long-straight track for racecraft setups: progress ~300 is the
+     *  middle of the bottom straight, heading east, lateral + = left. */
+    private fun racecraftTrack() = Track(TrackSpec(
+        id = "racecraft_test", displayName = "racecraft test",
+        controlPoints = listOf(
+            Vec2(-320f, -70f), Vec2(320f, -70f), Vec2(380f, 0f),
+            Vec2(320f, 70f), Vec2(-320f, 70f), Vec2(-380f, 0f)),
+        roadHalfWidth = 9f))
+
+    private fun placedCar(
+        track: Track, progress: Float, lateral: Float, speed: Float,
+    ): CarBody {
+        val (point, tangent) = track.pointAt(progress)
+        return CarBody(CarCatalog.SPORT).also {
+            it.position = point + tangent.perp() * lateral
+            it.heading = tangent.angle()
+            it.velocity = tangent * speed
+        }
+    }
+
+    @Test
+    fun `ai attacks the wider side, avoids a blocked corridor and commits`() {
+        val track = racecraftTrack()
+        fun attackSide(
+            personality: AiPersonality, targetLateral: Float,
+            blockerLateral: Float? = null,
+        ): Pair<AiDriver, List<CarBody>> {
+            val me = placedCar(track, 300f, 0f, 34f)
+            val target = placedCar(track, 320f, targetLateral, 24f)
+            val cars = mutableListOf(me, target)
+            if (blockerLateral != null) {
+                cars += placedCar(track, 328f, blockerLateral, 24f)
+            }
+            val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+                personality = personality,
+                random = kotlin.random.Random(3L))
+            ai.drive(me, track.nearest(me.position), track, cars,
+                0f, 0f, dt = 1f / 60f)
+            return ai to cars
+        }
+        // Target hugging the left: the pass goes right, and mirrored.
+        for (personality in AiPersonality.entries) {
+            assertEquals(-1,
+                attackSide(personality, 3.5f).first.committedAttackSide,
+                "$personality passes on the wider (right) side")
+            assertEquals(1,
+                attackSide(personality, -3.5f).first.committedAttackSide,
+                "$personality passes on the wider (left) side")
+        }
+        // A third car sitting in one corridor sends the pass the
+        // other way even though both sides look equally wide.
+        assertEquals(-1, attackSide(AiPersonality.AGGRESSIVE, 0f, 3.3f)
+            .first.committedAttackSide, "left corridor blocked: go right")
+        assertEquals(1, attackSide(AiPersonality.AGGRESSIVE, 0f, -3.3f)
+            .first.committedAttackSide, "right corridor blocked: go left")
+        // Commitment: the target then moves across to make the other
+        // side wider — the chosen side must not flip (no weaving).
+        val (ai, cars) = attackSide(AiPersonality.AGGRESSIVE, 3.5f)
+        assertEquals(-1, ai.committedAttackSide)
+        val me = cars[0]
+        val moved = placedCar(track, 316f, -3.5f, 24f)
+        cars[1].position = moved.position
+        cars[1].heading = moved.heading
+        cars[1].velocity = moved.velocity
+        repeat(180) {
+            ai.drive(me, track.nearest(me.position), track, cars,
+                0f, 0f, dt = 1f / 60f)
+            assertEquals(-1, ai.committedAttackSide,
+                "attack side held, never flips mid-pass")
+        }
+    }
+
+    @Test
+    fun `ai completes a committed pass and returns to its line`() {
+        val track = racecraftTrack()
+        val me = placedCar(track, 220f, 0f, 34f)
+        var targetProgress = 242f
+        val target = placedCar(track, targetProgress, 0.8f, 23f)
+        val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+            personality = AiPersonality.AGGRESSIVE,
+            random = kotlin.random.Random(5L))
+        val sidesSeen = mutableSetOf<Int>()
+        var minSeparationAlongside = Float.MAX_VALUE
+        var passed = false
+        var steps = 0
+        while (!passed && steps < 120 * 10) {
+            val input = ai.drive(me, track.nearest(me.position), track,
+                listOf(me, target), 0f, 0f, dt = 1f / 120f)
+            CarPhysics.step(me, input, 1f / 120f)
+            targetProgress += 23f / 120f
+            val moved = placedCar(track, targetProgress, 0.8f, 23f)
+            target.position = moved.position
+            target.heading = moved.heading
+            target.velocity = moved.velocity
+            if (ai.committedAttackSide != 0) {
+                sidesSeen += ai.committedAttackSide
+            }
+            val myNearest = track.nearest(me.position)
+            val gap = targetProgress - myNearest.progress
+            if (kotlin.math.abs(gap) < 5f) {
+                minSeparationAlongside = minOf(minSeparationAlongside,
+                    kotlin.math.abs(myNearest.lateral - 0.8f))
+            }
+            if (gap < -8f) passed = true
+            steps++
+        }
+        assertTrue(passed, "AI completed the pass in ${steps / 120f}s")
+        assertEquals(setOf(-1), sidesSeen,
+            "one committed side for the whole pass: $sidesSeen")
+        assertTrue(minSeparationAlongside > 1.6f,
+            "no contact alongside, min separation " +
+                "$minSeparationAlongside")
+        // After the pass the line eases back to the racing line.
+        repeat(120 * 3) {
+            val input = ai.drive(me, track.nearest(me.position), track,
+                listOf(me, target), 0f, 0f, dt = 1f / 120f)
+            CarPhysics.step(me, input, 1f / 120f)
+            targetProgress += 23f / 120f
+            val moved = placedCar(track, targetProgress, 0.8f, 23f)
+            target.position = moved.position
+            target.heading = moved.heading
+            target.velocity = moved.velocity
+        }
+        assertEquals(0, ai.committedAttackSide, "attack released")
+        assertTrue(kotlin.math.abs(ai.targetLateralOffset) < 1f,
+            "back near the racing line: ${ai.targetLateralOffset}")
+    }
+
+    @Test
+    fun `ai defends with one move and leaves personality room`() {
+        val track = racecraftTrack()
+        val limit = track.halfWidth * 0.75f
+        fun defend(personality: AiPersonality): Triple<AiDriver, CarBody, MutableList<CarBody>> {
+            val me = placedCar(track, 300f, 0f, 32f)
+            val attacker = placedCar(track, 289f, 4.2f, 39f)
+            val cars = mutableListOf(me, attacker)
+            val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+                personality = personality,
+                random = kotlin.random.Random(7L))
+            repeat(90) {
+                ai.drive(me, track.nearest(me.position), track, cars,
+                    0f, 0f, dt = 1f / 60f)
+            }
+            return Triple(ai, me, cars)
+        }
+        val clean = defend(AiPersonality.CLEAN).first
+        val aggressive = defend(AiPersonality.AGGRESSIVE).first
+        val reckless = defend(AiPersonality.RECKLESS).first
+        for ((name, ai) in listOf("clean" to clean,
+            "aggressive" to aggressive, "reckless" to reckless)) {
+            assertEquals(1, ai.committedDefendSide,
+                "$name covers the attacker's (left) side")
+        }
+        // Clean leaves a real gap to the edge, reckless squeezes.
+        assertTrue(clean.targetLateralOffset <
+            aggressive.targetLateralOffset &&
+            aggressive.targetLateralOffset <
+            reckless.targetLateralOffset,
+            "defence tightens with personality: " +
+                "${clean.targetLateralOffset} < " +
+                "${aggressive.targetLateralOffset} < " +
+                "${reckless.targetLateralOffset}")
+        assertTrue(limit - clean.targetLateralOffset >= 3.4f,
+            "clean leaves room: ${limit - clean.targetLateralOffset}")
+        assertTrue(limit - reckless.targetLateralOffset <= 2.1f,
+            "reckless squeezes: ${limit - reckless.targetLateralOffset}")
+        // One move: the attacker feints to the other side and the
+        // defender must not weave after it.
+        val (ai, me, cars) = defend(AiPersonality.AGGRESSIVE)
+        val feint = placedCar(track, 289f, -4.2f, 39f)
+        cars[1].position = feint.position
+        cars[1].heading = feint.heading
+        cars[1].velocity = feint.velocity
+        repeat(60) {
+            ai.drive(me, track.nearest(me.position), track, cars,
+                0f, 0f, dt = 1f / 60f)
+            assertEquals(1, ai.committedDefendSide,
+                "one defensive move, no weaving after the feint")
+        }
+        assertTrue(ai.targetLateralOffset > 3f,
+            "held the defensive line: ${ai.targetLateralOffset}")
+        // Attacker falls back: defence ends, line returns to racing.
+        val gone = placedCar(track, 258f, -4.2f, 32f)
+        cars[1].position = gone.position
+        cars[1].heading = gone.heading
+        cars[1].velocity = gone.velocity
+        repeat(180) {
+            ai.drive(me, track.nearest(me.position), track, cars,
+                0f, 0f, dt = 1f / 60f)
+        }
+        assertEquals(0, ai.committedDefendSide, "defence released")
+        assertTrue(kotlin.math.abs(ai.targetLateralOffset) < 0.9f,
+            "back to the racing line: ${ai.targetLateralOffset}")
+    }
+
+    @Test
+    fun `ai leaves room alongside and lifts when boxed in`() {
+        val track = racecraftTrack()
+        // Car already alongside on the left: never chop across it.
+        fun alongsideOffset(personality: AiPersonality): AiDriver {
+            val me = placedCar(track, 300f, 0f, 32f)
+            val rival = placedCar(track, 298f, 2.2f, 34f)
+            val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+                personality = personality,
+                random = kotlin.random.Random(9L))
+            repeat(60) {
+                ai.drive(me, track.nearest(me.position), track,
+                    listOf(me, rival), 0f, 0f, dt = 1f / 60f)
+            }
+            return ai
+        }
+        val clean = alongsideOffset(AiPersonality.CLEAN)
+        val reckless = alongsideOffset(AiPersonality.RECKLESS)
+        assertEquals(0, clean.committedDefendSide,
+            "no defence move into an alongside car")
+        assertTrue(clean.targetLateralOffset < -0.1f,
+            "clean moves away to leave room: " +
+                "${clean.targetLateralOffset}")
+        assertTrue(reckless.targetLateralOffset >
+            clean.targetLateralOffset + 0.1f,
+            "reckless leaves less room but still some: " +
+                "${reckless.targetLateralOffset}")
+        // Boxed in behind a slower car (both corridors blocked):
+        // follow and lift instead of rear-ending it.
+        fun boxed(blockRight: Boolean): Pair<AiDriver, PlayerInput> {
+            val me = placedCar(track, 300f, 0f, 34f)
+            val cars = mutableListOf(me,
+                placedCar(track, 309f, 0f, 24f),
+                placedCar(track, 313f, 3.4f, 24f))
+            if (blockRight) cars += placedCar(track, 313f, -3.4f, 24f)
+            val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+                personality = AiPersonality.AGGRESSIVE,
+                random = kotlin.random.Random(11L))
+            val input = ai.drive(me, track.nearest(me.position), track,
+                cars, 0f, 0f, dt = 1f / 60f)
+            return ai to input
+        }
+        val (boxedAi, boxedInput) = boxed(blockRight = true)
+        assertEquals(0, boxedAi.committedAttackSide,
+            "no corridor, no forced lunge")
+        assertTrue(boxedInput.brake > 0f,
+            "lifts/brakes behind the slower car: $boxedInput")
+        val (openAi, openInput) = boxed(blockRight = false)
+        assertEquals(-1, openAi.committedAttackSide,
+            "open right corridor is taken")
+        assertTrue(openInput.brake < boxedInput.brake,
+            "only the pull-out lift remains when the pass is on: " +
+                "$openInput vs $boxedInput")
+    }
+
+    @Test
+    fun `blue and yellow flags override racecraft`() {
+        val track = racecraftTrack()
+        val me = placedCar(track, 300f, 0f, 34f)
+        val target = placedCar(track, 318f, 0.8f, 24f)
+        val ai = AiDriver(skill = 0.85f, laneOffset = 0f,
+            personality = AiPersonality.AGGRESSIVE,
+            random = kotlin.random.Random(13L))
+        ai.drive(me, track.nearest(me.position), track,
+            listOf(me, target), 0f, 0f, dt = 1f / 60f)
+        assertTrue(ai.committedAttackSide != 0, "attack committed")
+        // Blue flag mid-attack: abandon the pass, take the edge.
+        val yielding = ai.drive(me, track.nearest(me.position), track,
+            listOf(me, target), 0f, 0f, dt = 1f / 60f,
+            yieldOffset = -5f)
+        assertEquals(0, ai.committedAttackSide, "yield drops the attack")
+        assertEquals(-5f * AiPersonality.AGGRESSIVE.yieldOffsetScale,
+            ai.targetLateralOffset, 0.01f)
+        assertTrue(yielding.steer < 0f && !yielding.nitro,
+            "steers to the yield edge, no nitro: $yielding")
+        // Yellow flag: no attack is started, and a stopped car ahead
+        // is swung around early instead of raced toward.
+        val cautionAi = AiDriver(skill = 0.85f, laneOffset = 0f,
+            personality = AiPersonality.AGGRESSIVE,
+            random = kotlin.random.Random(13L))
+        val stopped = placedCar(track, 320f, 0f, 0f)
+        var cautionInput = PlayerInput()
+        repeat(30) {
+            cautionInput = cautionAi.drive(
+                me, track.nearest(me.position), track,
+                listOf(me, stopped), 0f, 0f, dt = 1f / 60f,
+                caution = true)
+        }
+        assertEquals(0, cautionAi.committedAttackSide,
+            "no attacking under a yellow flag")
+        assertTrue(kotlin.math.abs(cautionAi.targetLateralOffset) > 2.5f,
+            "swung wide of the hazard: " +
+                "${cautionAi.targetLateralOffset}")
+        assertTrue(!cautionInput.nitro, "no nitro under yellow")
+    }
+
+    @Test
+    fun `racecraft field race stays deterministic`() {
+        fun run(): List<Pair<Vec2, Float>> {
+            val engine = RaceEngine.create(RaceConfig(
+                track = TrackCatalog.OVAL, opponentCount = 7, laps = 3,
+                countdownSeconds = 0f, seed = 99L))
+            repeat(60 * 35) {
+                engine.step(1f / 60f,
+                    PlayerInput(throttle = 1f, steer = 0.15f))
+            }
+            return engine.snapshot().cars.map {
+                it.position to it.forwardSpeed
+            }
+        }
+        val first = run()
+        assertEquals(first, run(),
+            "same seed + inputs = same racecraft, exactly")
+        assertTrue(first.all { it.first.x.isFinite() &&
+            it.first.y.isFinite() && it.second.isFinite() },
+            "all cars finite after 35s of fighting: $first")
+    }
+
     @Test
     fun `ai lifts and stays off nitro under a yellow flag`() {
         val track = Track(TrackCatalog.OVAL)
