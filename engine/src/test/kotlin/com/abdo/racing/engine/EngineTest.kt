@@ -3288,4 +3288,89 @@ class EngineTest {
             backup.replace("\n", "\r\n") + "\r\n"),
             "CRLF from a file shared through another app is fine")
     }
+
+    // ---- Cinematic grid intro camera (IntroCamera) ----
+
+    private fun introPose(countdownLeft: Float) = IntroCamera.pose(
+        countdownLeft,
+        playerPosition = Vec2(100f, 50f),
+        playerHeading = 0f, // nose toward +X
+        chaseEye = Vec2(90f, 50f), // 10 m directly behind
+        chaseHeight = 3.1f,
+        chaseLook = Vec2(104f, 50f),
+        chaseLookHeight = 1.8f,
+    )
+
+    @Test
+    fun `intro camera opens on a low front quarter hero shot`() {
+        val pose = introPose(3f)!!
+        assertEquals(0f, pose.progress, 0.001f)
+        // Eye ahead of the nose and to the car's left, low, looking
+        // at the car itself — not the chase framing.
+        assertTrue(pose.eye.x > 100f, "eye in front, was ${pose.eye}")
+        assertTrue(pose.eye.y > 50f, "eye on the left side")
+        assertTrue(pose.eyeHeight < 2f, "low hero height")
+        assertEquals(Vec2(100f, 50f), pose.lookAt)
+        // A longer countdown holds the same opening frame.
+        assertEquals(pose, introPose(9f))
+    }
+
+    @Test
+    fun `intro camera lands exactly on chase at the green light`() {
+        // At/after green there is no intro pose at all: the renderer
+        // uses the ordinary camera untouched, so no cut is possible.
+        assertEquals(null, introPose(0f))
+        assertEquals(null, introPose(-1f))
+        // A hair before green the framing is already chase to within
+        // centimeters in eye, height and look target.
+        val near = introPose(0.01f)!!
+        assertTrue(near.eye.distanceTo(Vec2(90f, 50f)) < 0.05f,
+            "eye on chase, was ${near.eye}")
+        assertEquals(3.1f, near.eyeHeight, 0.05f)
+        assertTrue(near.lookAt.distanceTo(Vec2(104f, 50f)) < 0.05f)
+        assertEquals(1.8f, near.lookHeight, 0.05f)
+    }
+
+    @Test
+    fun `intro camera sweeps monotonically around the car with an arc`() {
+        var lastAzimuth = Float.NEGATIVE_INFINITY
+        var lastProgress = -1f
+        var maxHeight = 0f
+        var left = 3f
+        while (left > 0.05f) {
+            val pose = introPose(left)!!
+            val azimuth = (pose.eye - Vec2(100f, 50f)).angle()
+            assertTrue(azimuth > lastAzimuth,
+                "azimuth sweeps one way at $left s left")
+            assertTrue(pose.progress > lastProgress)
+            assertTrue(pose.eye.distanceTo(Vec2(100f, 50f)) in 5f..14f,
+                "eye stays a sane distance from the car")
+            lastAzimuth = azimuth
+            lastProgress = pose.progress
+            maxHeight = maxOf(maxHeight, pose.eyeHeight)
+            left -= 0.1f
+        }
+        // The eye arcs above both the hero height and chase height
+        // mid-sweep, then descends (checked at the green above).
+        assertTrue(maxHeight > 3.1f, "mid-orbit arc lift, was $maxHeight")
+        // Deterministic: same inputs, same pose, every time.
+        assertEquals(introPose(1.7f), introPose(1.7f))
+    }
+
+    @Test
+    fun `intro camera rejects unusable input and handles hood eye`() {
+        assertEquals(null, introPose(Float.NaN))
+        assertEquals(null, IntroCamera.pose(
+            2f, Vec2.ZERO, Float.NaN, Vec2(-10f, 0f), 3.1f,
+            Vec2(14f, 0f), 1.8f))
+        // HOOD chase eye sits on the car: the sweep still lands on
+        // it exactly instead of orbiting at chase distance.
+        val hood = IntroCamera.pose(
+            0.01f, Vec2(100f, 50f), 0f,
+            chaseEye = Vec2(101.6f, 50f), chaseHeight = 1.15f,
+            chaseLook = Vec2(131.6f, 50f), chaseLookHeight = 0.67f)!!
+        assertTrue(hood.eye.distanceTo(Vec2(101.6f, 50f)) < 0.05f,
+            "lands on the hood eye, was ${hood.eye}")
+        assertEquals(1.15f, hood.eyeHeight, 0.05f)
+    }
 }

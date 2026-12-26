@@ -67,6 +67,9 @@ internal class GlScene(private val context: Context) {
     private val skidSegments = ArrayDeque<FloatArray>() // x1,z1,x2,z2,alpha
     private val lastRear = HashMap<Int, Pair<FloatArray, FloatArray>>()
     @Volatile var shake = 0f
+    // True while the countdown intro orbit is framing the player car
+    // (HOOD mode shows the car then; it hides again at the green).
+    private var introActive = false
 
     fun onSurfaceCreated() {
         program = buildProgram(VERT, FRAG)
@@ -125,10 +128,8 @@ internal class GlScene(private val context: Context) {
         val player = snap.cars.firstOrNull { it.isPlayer }
         val cam = snap.camera
         val speed = abs(player?.forwardSpeed ?: 0f)
-        val fov = 62f + (speed / 70f).coerceIn(0f, 1f) * 13f +
+        var fov = 62f + (speed / 70f).coerceIn(0f, 1f) * 13f +
             if (player?.nitroActive == true) 5f else 0f
-        val proj = FloatArray(16)
-        Matrix.perspectiveM(proj, 0, fov, width.toFloat() / height, 0.3f, 900f)
 
         val camHeight = when (cam.mode) {
             CameraMode.HOOD -> 1.15f
@@ -140,15 +141,42 @@ internal class GlScene(private val context: Context) {
             if (gs.postEffects) (speed / 75f).coerceIn(0f, 1f) * 0.012f else 0f
         val shX = sin(now * 0.09f) * shakeAmp
         val shY = cos(now * 0.11f) * shakeAmp * 0.7f
-        val eyeX = cam.position.x + shX + cam.shakeOffset.x
-        val eyeZ = -cam.position.y - cam.shakeOffset.y
-        val eyeY = camHeight + shY
+        var eyeX = cam.position.x + shX + cam.shakeOffset.x
+        var eyeZ = -cam.position.y - cam.shakeOffset.y
+        var eyeY = camHeight + shY
         val fwdX = cos(cam.heading); val fwdZ = -sin(cam.heading)
         val lookDist = if (cam.mode == CameraMode.HOOD) 30f else 14f
+        var lookX = eyeX + fwdX * lookDist
+        var lookY = eyeY - camHeight * 0.42f
+        var lookZ = eyeZ + fwdZ * lookDist
+        // Cinematic grid intro: during the countdown the eye orbits
+        // the player's car from a low front-quarter hero shot and
+        // lands exactly on the framing above at the green light
+        // (IntroCamera returns null then, so racing is untouched).
+        // Paused countdowns hold whatever frame they froze on.
+        introActive = false
+        if (snap.phase == RacePhase.COUNTDOWN && player != null) {
+            val chaseEye = Vec2(eyeX, -eyeZ)
+            val chaseLook = Vec2(lookX, -lookZ)
+            val pose = IntroCamera.pose(
+                snap.countdownLeft, player.position, player.heading,
+                chaseEye, eyeY, chaseLook, lookY)
+            if (pose != null) {
+                introActive = true
+                eyeX = pose.eye.x; eyeZ = -pose.eye.y
+                eyeY = pose.eyeHeight
+                lookX = pose.lookAt.x; lookZ = -pose.lookAt.y
+                lookY = pose.lookHeight
+                // Slightly narrower lens for the hero shot, opening
+                // to the normal FOV as the sweep lands on chase.
+                fov = 56f + (fov - 56f) * pose.progress
+            }
+        }
+        val proj = FloatArray(16)
+        Matrix.perspectiveM(proj, 0, fov, width.toFloat() / height, 0.3f, 900f)
         val view = FloatArray(16)
         Matrix.setLookAtM(view, 0, eyeX, eyeY, eyeZ,
-            eyeX + fwdX * lookDist, eyeY - camHeight * 0.42f,
-            eyeZ + fwdZ * lookDist, 0f, 1f, 0f)
+            lookX, lookY, lookZ, 0f, 1f, 0f)
         val vp = FloatArray(16)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
 
@@ -187,7 +215,8 @@ internal class GlScene(private val context: Context) {
         for (el in snap.trackElements) if (el.active) drawElement(el, env, snap)
         // Cars
         for (car in snap.cars) {
-            if (cam.mode == CameraMode.HOOD && car.isPlayer) continue
+            if (cam.mode == CameraMode.HOOD && car.isPlayer &&
+                !introActive) continue
             drawCar(car, env, snap)
         }
         drawParticles(env, snap, gs)
