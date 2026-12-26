@@ -2956,4 +2956,89 @@ class EngineTest {
             RaceReplay.decode(legacy)!!.playerCustomization,
             "pre-customization recording plays back stock")
     }
+
+    @Test
+    fun `menu music is audible bounded and never falls silent mid loop`() {
+        val synth = MenuMusicSynth()
+        synth.musicVolume = 1f
+        synth.play(0.01f)
+        val buf = FloatArray(synth.loopSamples)
+        synth.render(FloatArray(4410)) // fade-in settles, position moves
+        synth.render(buf)
+        assertTrue(buf.all { it in -1f..1f }, "soft-clipped to -1..1")
+        val peak = buf.maxOf { kotlin.math.abs(it) }
+        assertTrue(peak in 0.05f..0.95f, "audible but not clipping, peak=$peak")
+        assertTrue(rms(buf) > 0.03, "menu track audible, rms=${rms(buf)}")
+        // No long silence anywhere in the loop: every quarter second
+        // carries bass/pad/arp energy.
+        val window = 44100 / 4
+        var start = 0
+        while (start + window <= buf.size) {
+            assertTrue(rms(buf, start, start + window) > 0.008,
+                "no silent gap at sample $start")
+            start += window
+        }
+    }
+
+    @Test
+    fun `menu music loops seamlessly and deterministically`() {
+        fun renderLoop(): FloatArray {
+            val synth = MenuMusicSynth()
+            synth.musicVolume = 1f
+            synth.play(0f)
+            val buf = FloatArray(synth.loopSamples * 2)
+            synth.render(buf)
+            return buf
+        }
+        val buf = renderLoop()
+        val loop = buf.size / 2
+        // Second loop repeats the first sample-for-sample.
+        assertTrue((0 until loop).all { buf[it] == buf[it + loop] },
+            "loop is deterministic")
+        // No click/jump at the loop point or anywhere else: the
+        // largest sample-to-sample step stays small.
+        var maxStep = 0f
+        for (i in 1 until buf.size) {
+            val step = kotlin.math.abs(buf[i] - buf[i - 1])
+            if (step > maxStep) maxStep = step
+        }
+        assertTrue(maxStep < 0.08f, "no clicks, maxStep=$maxStep")
+        assertTrue(kotlin.math.abs(buf[loop] - buf[loop - 1]) < 0.08f,
+            "loop point is seamless")
+    }
+
+    @Test
+    fun `menu music mute zero volume and fades behave`() {
+        val synth = MenuMusicSynth()
+        val buf = FloatArray(4096)
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "silent before play")
+        synth.play(0f)
+        synth.muted = true
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "muted is silent")
+        synth.muted = false
+        synth.musicVolume = 0f
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "zero volume is silent")
+        synth.musicVolume = Float.NaN
+        assertEquals(0.7f, synth.musicVolume, "NaN volume reads as default")
+        // Fade-out reaches true silence; fade-in grows gradually.
+        val fading = MenuMusicSynth()
+        fading.musicVolume = 1f
+        fading.play(1f)
+        val first = FloatArray(4410) // first 0.1s of a 1s fade-in
+        fading.render(first)
+        val later = FloatArray(44100)
+        fading.render(later)
+        assertTrue(rms(later) > rms(first) * 2,
+            "fade-in grows: first=${rms(first)} later=${rms(later)}")
+        assertEquals(1f, fading.gain01, 0.001f, "fade-in completes")
+        fading.stop(0.5f)
+        fading.render(FloatArray(44100)) // 1s > 0.5s fade-out
+        assertTrue(fading.isSilent, "fade-out reaches silence")
+        val after = FloatArray(4096)
+        fading.render(after)
+        assertTrue(after.all { it == 0f }, "silent after fade-out")
+    }
 }
