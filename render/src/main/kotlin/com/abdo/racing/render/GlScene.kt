@@ -15,8 +15,9 @@ import kotlin.math.*
 /**
  * OpenGL ES 2.0 race scene: real GLB cars + environment props, procedural
  * track surroundings (barriers, curbs, buildings with lit windows, lamp
- * posts, signs, grandstand crowd, start gantry), sky/sun/moon/stars,
- * fog, rain, particles, skid marks, one shadow-map caster (sun) plus
+ * posts, signs, grandstand crowd, start gantry), sky/sun/moon/stars
+ * with drifting procedural clouds, podium confetti, fog, rain,
+ * particles, skid marks, one shadow-map caster (sun) plus
  * blob shadows, and fresnel sky reflections on paint (cubemap-style,
  * no SSR — Mali-G57 MC2 budget). Internal resolution is capped by
  * GraphicsSettings.renderScale via the surface holder in RenderViews.
@@ -164,7 +165,7 @@ internal class GlScene(private val context: Context) {
         GLES20.glClearColor(palette.fog[0], palette.fog[1], palette.fog[2], 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-        drawSky(vp, eyeX, eyeY, eyeZ, palette, snap.raceTimeMs)
+        drawSky(vp, eyeX, eyeY, eyeZ, palette, snap.raceTimeMs, gs)
         val env = Env(vp, eyeX, eyeY, eyeZ, palette, sunDir,
             snap.fogDensity, snap.wetness01, gs, lightVp, snap.raceTimeMs)
         // Ground + track static geometry
@@ -190,6 +191,10 @@ internal class GlScene(private val context: Context) {
             drawCar(car, env, snap)
         }
         drawParticles(env, snap, gs)
+        if (gs.particles && player != null && player.finished &&
+            player.positionInRace in 1..3) {
+            drawPodiumConfetti(env, snap, gs, player)
+        }
         if (rainy && gs.particles) drawRain(env, snap)
         drawSpeedLines(snap, env, player, speed)
         if (snap.paused) {
@@ -288,6 +293,9 @@ internal class GlScene(private val context: Context) {
         val fog: FloatArray, val sunDir: FloatArray,
         val sunColor: FloatArray, val ambient: FloatArray,
         val ground: FloatArray, val night: Float,
+        // Procedural cloud layer: lit color + 0..1 sky coverage.
+        val cloudColor: FloatArray = floatArrayOf(0.96f, 0.98f, 1f),
+        val cloudCover: Float = 0.5f,
     ) {
         companion object {
             fun of(tod: TimeOfDay, rainy: Boolean): Palette {
@@ -299,7 +307,8 @@ internal class GlScene(private val context: Context) {
                         floatArrayOf(-0.45f, -0.85f, -0.28f),
                         floatArrayOf(1.25f, 1.18f, 1.05f),
                         floatArrayOf(0.42f, 0.46f, 0.52f),
-                        floatArrayOf(0.16f, 0.38f, 0.20f), 0f)
+                        floatArrayOf(0.16f, 0.38f, 0.20f), 0f,
+                        floatArrayOf(0.97f, 0.98f, 1f), 0.58f)
                     TimeOfDay.NIGHT -> Palette(
                         floatArrayOf(0.012f, 0.03f, 0.10f),
                         floatArrayOf(0.06f, 0.10f, 0.22f),
@@ -307,7 +316,8 @@ internal class GlScene(private val context: Context) {
                         floatArrayOf(-0.3f, -0.9f, -0.32f),
                         floatArrayOf(0.35f, 0.42f, 0.60f),
                         floatArrayOf(0.16f, 0.19f, 0.28f),
-                        floatArrayOf(0.04f, 0.10f, 0.07f), 1f)
+                        floatArrayOf(0.04f, 0.10f, 0.07f), 1f,
+                        floatArrayOf(0.10f, 0.13f, 0.23f), 0.44f)
                     TimeOfDay.SUNSET -> Palette(
                         floatArrayOf(0.10f, 0.16f, 0.42f),
                         floatArrayOf(1.0f, 0.55f, 0.30f),
@@ -315,7 +325,8 @@ internal class GlScene(private val context: Context) {
                         floatArrayOf(-0.85f, -0.30f, -0.42f),
                         floatArrayOf(1.35f, 0.82f, 0.52f),
                         floatArrayOf(0.34f, 0.30f, 0.38f),
-                        floatArrayOf(0.10f, 0.26f, 0.16f), 0f)
+                        floatArrayOf(0.10f, 0.26f, 0.16f), 0f,
+                        floatArrayOf(1f, 0.63f, 0.46f), 0.51f)
                 }
                 if (!rainy) return p
                 fun grey(c: FloatArray, f: Float) = floatArrayOf(
@@ -327,7 +338,12 @@ internal class GlScene(private val context: Context) {
                     grey(p.fog, 0.65f), p.sunDir,
                     floatArrayOf(p.sunColor[0] * 0.45f, p.sunColor[1] * 0.48f,
                         p.sunColor[2] * 0.55f),
-                    p.ambient, grey(p.ground, 0.5f), p.night)
+                    p.ambient, grey(p.ground, 0.5f), p.night,
+                    // Rain: heavy grey overcast, sun/moon/stars hidden.
+                    grey(p.cloudColor, 0.85f).let {
+                        floatArrayOf(it[0] * 0.52f, it[1] * 0.54f,
+                            it[2] * 0.58f)
+                    }, 0.9f)
             }
         }
     }
@@ -453,7 +469,7 @@ internal class GlScene(private val context: Context) {
 
     private fun drawSky(
         vp: FloatArray, eyeX: Float, eyeY: Float, eyeZ: Float,
-        palette: Palette, timeMs: Long,
+        palette: Palette, timeMs: Long, gs: GraphicsSettings,
     ) {
         GLES20.glUseProgram(skyProgram)
         GLES20.glDepthMask(false)
@@ -479,6 +495,15 @@ internal class GlScene(private val context: Context) {
         if (l >= 0) GLES20.glUniform1f(l, palette.night)
         l = GLES20.glGetUniformLocation(skyProgram, "uTime")
         if (l >= 0) GLES20.glUniform1f(l, timeMs / 1000f)
+        u3("uCloudColor", palette.cloudColor)
+        // LOW keeps the clouds but drops the finest noise octave and
+        // thins coverage: same sky, cheaper fragment work on Mali-G57.
+        val low = gs.quality == RenderQuality.LOW
+        l = GLES20.glGetUniformLocation(skyProgram, "uCloudCover")
+        if (l >= 0) GLES20.glUniform1f(l,
+            palette.cloudCover * if (low) 0.75f else 1f)
+        l = GLES20.glGetUniformLocation(skyProgram, "uCloudDetail")
+        if (l >= 0) GLES20.glUniform1f(l, if (low) 0f else 1f)
         val cube = skyCube()
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, cube.first)
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, cube.second)
@@ -1357,6 +1382,51 @@ internal class GlScene(private val context: Context) {
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
+    /**
+     * Podium confetti around the player's car once they finish in the
+     * top three (GRAPHICS.md). Deterministic like the rain: every
+     * piece is a pure function of race time, so no particle state,
+     * no allocation beyond one vertex buffer, and it loops while the
+     * result is on screen. Count follows quality (LOW halved).
+     */
+    private fun drawPodiumConfetti(
+        env: Env, snap: RaceSnapshot, gs: GraphicsSettings,
+        player: CarSnapshot,
+    ) {
+        val n = if (gs.quality == RenderQuality.LOW) 90 else 220
+        val colors = arrayOf(
+            floatArrayOf(1f, 0.78f, 0.15f), floatArrayOf(0.15f, 0.75f, 1f),
+            floatArrayOf(1f, 0.30f, 0.45f), floatArrayOf(0.35f, 0.95f, 0.45f),
+            floatArrayOf(0.75f, 0.45f, 1f), floatArrayOf(1f, 0.55f, 0.15f))
+        val verts = FloatArray(n * 8)
+        val t = snap.raceTimeMs / 1000f
+        for (i in 0 until n) {
+            val cycle = (hash01(i * 31 + 7) + t / 3.4f) % 1f
+            val sway = sin(t * 2.1f + hash01(i * 17 + 3) * 6.28f) * 0.9f
+            val o = i * 8
+            verts[o] = player.position.x +
+                (hash01(i * 13 + 1) - 0.5f) * 17f + sway
+            verts[o + 1] = 9.5f - cycle * 9.5f
+            verts[o + 2] = -player.position.y +
+                (hash01(i * 19 + 5) - 0.5f) * 17f +
+                cos(t * 1.7f + hash01(i * 23 + 11) * 6.28f) * 0.7f
+            val c = colors[i % colors.size]
+            verts[o + 3] = c[0]; verts[o + 4] = c[1]; verts[o + 5] = c[2]
+            // Fade in at the top and out at the ground, never pop.
+            verts[o + 6] = 0.95f * sin(PI.toFloat() * cycle)
+            verts[o + 7] = 6.5f + hash01(i * 29 + 2) * 4f
+        }
+        GLES20.glUseProgram(pointProgram)
+        val loc = GLES20.glGetUniformLocation(pointProgram, "uMvp")
+        GLES20.glUniformMatrix4fv(loc, 1, false, env.vp, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        drawPointBuffer(verts, GLES20.GL_POINTS, false)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
     private fun updateSkids(snap: RaceSnapshot, gs: GraphicsSettings) {
         if (!gs.particles || snap.phase != RacePhase.RACING) return
         for (car in snap.cars) {
@@ -2172,9 +2242,22 @@ internal class GlScene(private val context: Context) {
             uniform vec3 uTop; uniform vec3 uBottom;
             uniform vec3 uSunDir; uniform vec3 uSunColor;
             uniform float uNight; uniform float uTime;
+            uniform vec3 uCloudColor;
+            uniform float uCloudCover; uniform float uCloudDetail;
             float hash(vec3 p) {
                 return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) *
                     43758.5453);
+            }
+            float hash2(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) *
+                    43758.5453);
+            }
+            float noise2(vec2 p) {
+                vec2 i = floor(p); vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), u.x),
+                    mix(hash2(i + vec2(0.0, 1.0)),
+                        hash2(i + vec2(1.0, 1.0)), u.x), u.y);
             }
             void main() {
                 vec3 d = normalize(vDir);
@@ -2191,6 +2274,31 @@ internal class GlScene(private val context: Context) {
                         sin(uTime * 2.0 + hash(cell + 1.0) * 40.0));
                     float moon = smoothstep(0.9993, 0.9997, sunAmt);
                     col += vec3(0.9, 0.93, 1.0) * moon * 1.4;
+                }
+                // Drifting procedural clouds (GRAPHICS.md): value-noise
+                // fbm on a ground-plane projection of the view ray, so
+                // clouds stretch toward the horizon like a real deck.
+                // Drawn over sun/stars/moon, so overcast hides them.
+                if (d.y > 0.01 && uCloudCover > 0.01) {
+                    vec2 uv = d.xz / (d.y + 0.22) * 1.35;
+                    uv += vec2(uTime * 0.008, uTime * 0.003);
+                    float n = 0.55 * noise2(uv) +
+                        0.30 * noise2(uv * 2.13 + vec2(5.2, 1.3));
+                    if (uCloudDetail > 0.5) {
+                        n += 0.15 * noise2(uv * 4.7 + vec2(9.1, 3.7));
+                    } else {
+                        n /= 0.85;
+                    }
+                    float thresh = 1.0 - uCloudCover * 0.78;
+                    float cloud = smoothstep(thresh, thresh + 0.30, n);
+                    cloud *= smoothstep(0.01, 0.20, d.y) * 0.88;
+                    // Denser cores darker, thin edges lit; silver
+                    // lining toward the sun (warm at sunset for free).
+                    vec3 cloudCol = uCloudColor *
+                        mix(1.06, 0.80, smoothstep(thresh, 1.0, n));
+                    cloudCol += uSunColor * pow(sunAmt, 6.0) * 0.22 *
+                        (1.0 - uNight * 0.7);
+                    col = mix(col, cloudCol, cloud);
                 }
                 gl_FragColor = vec4(col, 1.0);
             }
