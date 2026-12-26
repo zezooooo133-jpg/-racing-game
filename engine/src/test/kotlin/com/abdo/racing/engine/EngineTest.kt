@@ -3042,6 +3042,154 @@ class EngineTest {
         assertTrue(after.all { it == 0f }, "silent after fade-out")
     }
 
+    @Test
+    fun `race music is audible bounded and never falls silent mid loop`() {
+        for (inten in floatArrayOf(0f, 0.5f, 1f)) {
+            val synth = RaceMusicSynth()
+            synth.musicVolume = 1f
+            synth.intensity = inten
+            synth.play(0.01f)
+            synth.render(FloatArray(44100 * 2)) // fade + intensity settle
+            val buf = FloatArray(synth.loopSamples)
+            synth.render(buf)
+            assertTrue(buf.all { it in -1f..1f },
+                "soft-clipped to -1..1 at intensity $inten")
+            val peak = buf.maxOf { kotlin.math.abs(it) }
+            assertTrue(peak in 0.05f..0.95f,
+                "audible but not clipping at intensity $inten, peak=$peak")
+            assertTrue(rms(buf) > 0.03,
+                "race track audible at intensity $inten, rms=${rms(buf)}")
+            // No long silence anywhere: every quarter second carries
+            // bass/kick energy even at intensity zero.
+            val window = 44100 / 4
+            var start = 0
+            while (start + window <= buf.size) {
+                assertTrue(rms(buf, start, start + window) > 0.008,
+                    "no silent gap at sample $start, intensity $inten")
+                start += window
+            }
+        }
+        assertTrue(RaceMusicSynth.BPM > MenuMusicSynth.BPM,
+            "race track drives faster than the menu track")
+    }
+
+    @Test
+    fun `race music loops seamlessly and deterministically at constant intensity`() {
+        fun renderLoops(inten: Float): FloatArray {
+            val synth = RaceMusicSynth()
+            synth.musicVolume = 1f
+            synth.intensity = inten
+            synth.play(0f)
+            synth.render(FloatArray(44100 * 3)) // intensity smoothing settles
+            val buf = FloatArray(synth.loopSamples * 2)
+            synth.render(buf)
+            return buf
+        }
+        for (inten in floatArrayOf(0f, 1f)) {
+            val buf = renderLoops(inten)
+            val loop = buf.size / 2
+            assertTrue((0 until loop).all { buf[it] == buf[it + loop] },
+                "loop is deterministic at intensity $inten")
+            var maxStep = 0f
+            for (i in 1 until buf.size) {
+                val step = kotlin.math.abs(buf[i] - buf[i - 1])
+                if (step > maxStep) maxStep = step
+            }
+            assertTrue(maxStep < 0.08f,
+                "no clicks at intensity $inten, maxStep=$maxStep")
+            assertTrue(kotlin.math.abs(buf[loop] - buf[loop - 1]) < 0.08f,
+                "loop point is seamless at intensity $inten")
+        }
+    }
+
+    @Test
+    fun `race music mute zero volume and fades behave`() {
+        val synth = RaceMusicSynth()
+        val buf = FloatArray(4096)
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "silent before play")
+        synth.play(0f)
+        synth.muted = true
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "muted is silent")
+        synth.muted = false
+        synth.musicVolume = 0f
+        synth.render(buf)
+        assertTrue(buf.all { it == 0f }, "zero volume is silent")
+        synth.musicVolume = Float.NaN
+        assertEquals(0.7f, synth.musicVolume, "NaN volume reads as default")
+        synth.intensity = Float.NaN
+        assertEquals(0.5f, synth.intensity, "NaN intensity reads as default")
+        synth.intensity = 2f
+        assertEquals(1f, synth.intensity, "intensity clamps to 1")
+        // Fade-out reaches true silence; fade-in grows gradually.
+        val fading = RaceMusicSynth()
+        fading.musicVolume = 1f
+        fading.play(1f)
+        val first = FloatArray(4410) // first 0.1s of a 1s fade-in
+        fading.render(first)
+        val later = FloatArray(44100)
+        fading.render(later)
+        assertTrue(rms(later) > rms(first) * 2,
+            "fade-in grows: first=${rms(first)} later=${rms(later)}")
+        assertEquals(1f, fading.gain01, 0.001f, "fade-in completes")
+        fading.stop(0.5f)
+        fading.render(FloatArray(44100)) // 1s > 0.5s fade-out
+        assertTrue(fading.isSilent, "fade-out reaches silence")
+        val after = FloatArray(4096)
+        fading.render(after)
+        assertTrue(after.all { it == 0f }, "silent after fade-out")
+    }
+
+    @Test
+    fun `race music intensity adds energy and sudden changes never click`() {
+        fun settledRms(inten: Float): Double {
+            val synth = RaceMusicSynth()
+            synth.musicVolume = 1f
+            synth.intensity = inten
+            synth.play(0f)
+            synth.render(FloatArray(44100 * 2)) // smoothing settles
+            val buf = FloatArray(synth.loopSamples)
+            synth.render(buf)
+            return rms(buf)
+        }
+        val low = settledRms(0f)
+        val mid = settledRms(0.5f)
+        val high = settledRms(1f)
+        assertTrue(mid > low, "mid intensity adds layers: low=$low mid=$mid")
+        assertTrue(high > mid * 1.15,
+            "full intensity is clearly stronger: mid=$mid high=$high")
+        assertTrue(high > low * 1.4,
+            "full intensity dwarfs cruising: low=$low high=$high")
+
+        // Slam intensity 0 -> 1 -> 0 mid-stream: layers crossfade,
+        // so no sample-to-sample step anywhere near a click, and the
+        // smoothed value actually travels to both ends.
+        val synth = RaceMusicSynth()
+        synth.musicVolume = 1f
+        synth.intensity = 0f
+        synth.play(0f)
+        synth.render(FloatArray(44100)) // settle at zero
+        synth.intensity = 1f
+        val rise = FloatArray(44100)
+        synth.render(rise)
+        assertTrue(synth.smoothedIntensity01 > 0.9f,
+            "smoothed intensity reaches the top, ${synth.smoothedIntensity01}")
+        synth.intensity = 0f
+        val tail = FloatArray(44100 * 2)
+        synth.render(tail)
+        val buf = rise + tail
+        assertTrue(synth.smoothedIntensity01 < 0.05f,
+            "smoothed intensity returns down, ${synth.smoothedIntensity01}")
+        var maxStep = 0f
+        for (i in 1 until buf.size) {
+            val step = kotlin.math.abs(buf[i] - buf[i - 1])
+            if (step > maxStep) maxStep = step
+        }
+        assertTrue(maxStep < 0.08f,
+            "sudden intensity changes never click, maxStep=$maxStep")
+    }
+
     /** A save with something in every field, for backup round-trips. */
     private fun richSave(): SaveGame {
         var save = SaveGame(coins = 50_000).buyCar("drift")!!
